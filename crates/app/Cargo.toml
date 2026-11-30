@@ -1,0 +1,23 @@
+[package]
+name = "modshelf"
+description = "Modshelf: organizador de mods y CC de Los Sims 4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { workspace = true }
+serde_json = "1"
+dirs = "6"
+tauri-plugin-dialog = "2"
+ureq = { version = "3", features = ["json"] }
+dbpf = { workspace = true, features = ["serde"] }
+bincode = { workspace = true }
+s4core = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Registry"] }

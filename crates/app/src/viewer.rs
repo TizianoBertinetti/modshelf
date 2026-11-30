@@ -1,0 +1,363 @@
+//! Datos para el visor 3D: `http://cas3d.localhost/<qué>/<archivo>/<tipo>/<grupo>/<instancia>`.
+//!
+//! - `swatches`: JSON con los CASP de cada swatch del ítem (la clave es la del ítem).
+//! - `mesh`: mallas del nivel de detalle más alto del CASP, en binario:
+//!   `SVM1`, cantidad de mallas y, por malla, vértices, índices, posiciones, normales, UV e índices.
+//! - `tex`: la textura principal del CASP como PNG (achicada a 1024 de ancho como mucho).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use dbpf::{IndexEntry, Package, ResourceKey};
+use s4core::Item;
+use tauri::http::{Request, Response};
+
+fn reply(status: u16, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "no-store")
+        .body(body)
+        .unwrap()
+}
+
+fn fail(msg: &str) -> Response<Vec<u8>> {
+    reply(404, "text/plain; charset=utf-8", msg.as_bytes().to_vec())
+}
+
+struct Opened {
+    pkg: Package,
+    map: HashMap<ResourceKey, IndexEntry>,
+}
+
+impl Opened {
+    fn open(path: &PathBuf) -> Option<Self> {
+        let pkg = Package::open(path).ok()?;
+        let map = pkg.entries().iter().map(|e| (e.key, e.clone())).collect();
+        Some(Opened { pkg, map })
+    }
+    fn read(&mut self, k: &ResourceKey) -> Option<Vec<u8>> {
+        let e = self.map.get(k)?.clone();
+        self.pkg.read(&e).ok()
+    }
+    /// Por tipo e instancia, con cualquier grupo (los creadores suelen dejar el grupo de las
+    /// texturas en 0x80000000 aunque el material las nombre con 0).
+    fn read_any_group(&mut self, k: &ResourceKey) -> Option<Vec<u8>> {
+        if let Some(d) = self.read(k) {
+            return Some(d);
+        }
+        let e = self.map.values().find(|e| e.key.type_id == k.type_id && e.key.instance == k.instance)?.clone();
+        self.pkg.read(&e).ok()
+    }
+    fn casp(&mut self, k: &ResourceKey) -> Result<dbpf::CasPart, &'static str> {
+        let d = self.read(k).ok_or("No se encontró la parte de CAS en el archivo.")?;
+        dbpf::parse_casp(&d).map_err(|_| "No se pudo leer la parte de CAS.")
+    }
+}
+
+fn encode(meshes: &[dbpf::Mesh]) -> Vec<u8> {
+    let mut out = b"SVM1".to_vec();
+    out.extend((meshes.len() as u32).to_le_bytes());
+    for m in meshes {
+        out.extend((m.positions.len() as u32).to_le_bytes());
+        out.extend((m.indices.len() as u32).to_le_bytes());
+        for v in m.positions.iter().flatten().chain(m.normals.iter().flatten()) {
+            out.extend(v.to_le_bytes());
+        }
+        for v in m.uvs.iter().flatten() {
+            out.extend(v.to_le_bytes());
+        }
+        for v in &m.indices {
+            out.extend(v.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// La clave del modelo de un objeto. El OBJD es una tabla de propiedades (versión u16, posición
+/// de la tabla u32; cantidad u16 y, por propiedad, id y posición); las que son listas de claves
+/// guardan la cantidad de u32 y, por clave, la instancia en dos mitades, el tipo y el grupo. Se
+/// busca la primera clave de tipo MODL en cualquiera de ellas (el id de la propiedad varía).
+fn objd_model(d: &[u8]) -> Option<ResourceKey> {
+    let u = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let table = u(2)? as usize;
+    let count = u16::from_le_bytes(d.get(table..table + 2)?.try_into().ok()?) as usize;
+    (0..count.min(256)).find_map(|i| {
+        let at = u(table + 2 + i * 8 + 4)? as usize;
+        let words = u(at)? as usize;
+        if words == 0 || words % 4 != 0 || words > 64 {
+            return None;
+        }
+        (0..words / 4).find_map(|k| {
+            let o = at + 4 + k * 16;
+            (u(o + 8)? == dbpf::MODL_TYPE).then_some(())?;
+            Some(ResourceKey::new(dbpf::MODL_TYPE, u(o + 12)?, ((u(o)? as u64) << 32) | u(o + 4)? as u64))
+        })
+    })
+}
+
+/// La variante de material del objeto (propiedad 0xECD5A95F, texto con su largo u32 delante),
+/// como hash: así elige su color en el conjunto de materiales del modelo.
+fn objd_variant(d: &[u8]) -> Option<u32> {
+    let u = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let table = u(2)? as usize;
+    let count = u16::from_le_bytes(d.get(table..table + 2)?.try_into().ok()?) as usize;
+    let at = (0..count.min(256)).find_map(|i| (u(table + 2 + i * 8)? == 0xECD5_A95F).then(|| u(table + 6 + i * 8)).flatten())? as usize;
+    let len = u(at)? as usize;
+    let text = std::str::from_utf8(d.get(at + 4..at + 4 + len)?).ok()?;
+    (!text.is_empty()).then(|| dbpf::fnv32(text))
+}
+
+/// Un recurso que el archivo no trae: primero en otro archivo de Mods (gana el CC y los
+/// reemplazos), después en el juego.
+pub type Other<'a> = &'a dyn Fn(&ResourceKey) -> Option<Vec<u8>>;
+
+fn elsewhere(other: Other, k: &ResourceKey) -> Option<Vec<u8>> {
+    other(k).or_else(|| crate::game::game_asset(k))
+}
+
+/// Una textura como PNG: del archivo (con cualquier grupo si `any_group`), de otro archivo de
+/// Mods o del juego. Si es una lista de texturas (`CBTR`), se usa la primera que se encuentre
+/// (la de mayor calidad).
+fn texture_png(o: &mut Opened, other: Other, k: ResourceKey, any_group: bool) -> Result<Vec<u8>, String> {
+    let mut find = |k: ResourceKey| {
+        let types = crate::sim::texture_types(k);
+        types
+            .iter()
+            .find_map(|k| if any_group { o.read_any_group(k) } else { o.read(k) }.map(|d| (*k, d)))
+            .or_else(|| types.iter().find_map(|k| elsewhere(other, k).map(|d| (*k, d))))
+    };
+    let (mut k, mut d) = find(k).ok_or("No se encontró la textura ni en Mods ni en el juego.")?;
+    if let Some(list) = dbpf::texture_refs(&d) {
+        (k, d) = list.into_iter().find_map(&mut find).ok_or("No se encontró la textura ni en Mods ni en el juego.")?;
+    }
+    let img = dbpf::decode_texture(k.type_id, &d).map_err(|e| format!("No se pudo leer la textura: {e}"))?;
+    Ok(dbpf::encode_png(&dbpf::downscale(img, 1024)))
+}
+
+/// El modelo de un objeto (el nivel de detalle más alto), del archivo, de otro archivo de Mods o
+/// del juego: llama a `f` con el contenedor, la parte con las mallas y la variante de material.
+fn with_object_model<T>(o: &mut Opened, objd: &ResourceKey, other: Other, f: impl FnOnce(&dbpf::Rcol, usize, Option<u32>) -> T) -> Result<T, String> {
+    let d = o.read(objd).ok_or("No se encontró el objeto en el archivo.")?;
+    let only_model = || {
+        let mut m = o.map.keys().filter(|k| k.type_id == dbpf::MODL_TYPE);
+        let first = m.next().copied();
+        first.filter(|_| m.next().is_none())
+    };
+    let key = objd_model(&d).or_else(only_model).ok_or("Este objeto no tiene modelo 3D: es un objeto invisible que usa un mod de juego (para acciones, carreras o ajustes).")?;
+    let variant = objd_variant(&d);
+    let data = o.read_any_group(&key).or_else(|| elsewhere(other, &key)).ok_or("No se encontró el modelo ni en Mods ni en el juego.")?;
+    let rcol = dbpf::parse_rcol(&data).ok_or("No se pudo leer el modelo.")?;
+    match rcol.best_lod().ok_or("El modelo no tiene niveles de detalle.")? {
+        dbpf::Ref::Chunk(i) => Ok(f(&rcol, i, variant)),
+        dbpf::Ref::External(k) => {
+            let lod = o.read_any_group(&k).or_else(|| elsewhere(other, &k)).ok_or("No se encontró el detalle del modelo ni en Mods ni en el juego.")?;
+            let r = dbpf::parse_rcol(&lod).ok_or("No se pudo leer el detalle del modelo.")?;
+            let i = r.own_mlod().ok_or("El modelo tiene un formato que todavía no se puede leer.")?;
+            Ok(f(&r, i, variant))
+        }
+    }
+}
+
+/// Nombre en pantalla de un estado de material (hash FNV-32 de su nombre en inglés). Los que no
+/// se conocen se muestran numerados.
+fn state_name(s: u32) -> Option<&'static str> {
+    const NAMES: &[(&str, &str)] = &[
+        ("normal", "Normal"),
+        ("burnt", "Quemado"),
+        ("dirty", "Sucio"),
+        ("broken", "Roto"),
+        ("wet", "Mojado"),
+        ("dry", "Seco"),
+        ("on", "Encendido"),
+        ("off", "Apagado"),
+        ("lit", "Encendido"),
+        ("unlit", "Apagado"),
+        ("cooked", "Cocido"),
+        ("raw", "Crudo"),
+        ("plain", "Simple"),
+        ("glass", "Vidrio"),
+    ];
+    if s == 0 {
+        return Some("Normal");
+    }
+    NAMES.iter().find(|(n, _)| dbpf::fnv32(n) == s).map(|(_, es)| *es)
+}
+
+/// Mallas del modelo de un objeto en un estado de sus materiales (0 el normal).
+fn object_model(o: &mut Opened, objd: &ResourceKey, other: Other, state: u32) -> Result<Vec<dbpf::ObjectMesh>, String> {
+    let meshes = with_object_model(o, objd, other, |r, i, v| dbpf::object_meshes(r, i, v, state))?;
+    if meshes.is_empty() {
+        return Err("El modelo tiene un formato que todavía no se puede leer.".into());
+    }
+    Ok(meshes)
+}
+
+/// `lookup(p)`: ruta del archivo `p` de la biblioteca y sus ítems.
+/// `other(k)`: un recurso de otro archivo de Mods.
+pub fn handle(lookup: impl Fn(usize) -> Option<(PathBuf, Vec<Item>)>, other: Other, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let mut parts: Vec<&str> = req.uri().path().trim_matches('/').split('/').collect();
+    // `/pose/<au|cu|pu>/<forma>/...`: mallas de un Sim con su forma de cara y cuerpo
+    // (la que guardó `sim_outfit`, o `-`) y los brazos bajos.
+    let (want_pose, shape) = match parts[..] {
+        ["pose", rig, shape, ..] => {
+            parts.drain(..3);
+            (Some(rig), crate::pose::shape(shape))
+        }
+        _ => (None, None),
+    };
+    let rig = want_pose.and_then(crate::pose::rig);
+    if want_pose.is_some() && rig.is_none() {
+        return fail("No se encontró el esqueleto del juego.");
+    }
+    let encode = |mut m: Vec<dbpf::Mesh>| {
+        if let Some(r) = &rig {
+            let none = crate::pose::Shape::default();
+            crate::pose::shape_and_pose(&mut m, r, shape.as_deref().unwrap_or(&none), true);
+        }
+        encode(&m)
+    };
+    // Cuerpo base del juego: /base/<yf|ym|cu>/<head|top|bottom|shoes>
+    if let ["base", set, slot] = parts[..] {
+        return match crate::game::base_part(set, slot) {
+            Ok(m) => reply(200, "application/octet-stream", encode(m)),
+            Err(e) => fail(&e),
+        };
+    }
+    // Partes del juego por instancia: /gmesh/<instancia> y /gtex/<instancia>.
+    if let [what @ ("gmesh" | "gtex"), inst] = parts[..] {
+        let Ok(inst) = u64::from_str_radix(inst, 16) else { return fail("Pedido inválido.") };
+        return if what == "gmesh" {
+            match crate::game::game_meshes(inst) {
+                Ok(m) => reply(200, "application/octet-stream", encode(m)),
+                Err(e) => fail(&e),
+            }
+        } else {
+            match crate::game::game_texture(inst) {
+                Ok(img) => reply(200, "image/png", dbpf::encode_png(&dbpf::downscale(img, 1024))),
+                Err(e) => fail(&e),
+            }
+        };
+    }
+    // Los objetos aceptan al final el estado de los materiales (hexadecimal; 0 el normal).
+    let (what, p, t, g, i, state) = match parts[..] {
+        [w, p, t, g, i] => (w, p, t, g, i, "0"),
+        [w, p, t, g, i, s] => (w, p, t, g, i, s),
+        _ => return fail("Pedido inválido."),
+    };
+    let Ok(state) = u32::from_str_radix(state, 16) else { return fail("Pedido inválido.") };
+    let (Ok(p), Ok(t), Ok(g), Ok(i)) =
+        (p.parse::<usize>(), u32::from_str_radix(t, 16), u32::from_str_radix(g, 16), u64::from_str_radix(i, 16))
+    else {
+        return fail("Pedido inválido.");
+    };
+    let key = ResourceKey::new(t, g, i);
+    let Some((path, items)) = lookup(p) else { return fail("El archivo ya no está.") };
+    if what == "swatches" {
+        let Some(item) = items.iter().find(|it| it.root_key() == Some(key)) else { return fail("No se encontró el ítem.") };
+        let sw: Vec<serde_json::Value> = item
+            .swatches
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "key": format!("{:08X}/{:08X}/{:016X}", s.casp.type_id, s.casp.group, s.casp.instance),
+                    "color": s.colors.first().map(|c| format!("#{:06X}", c & 0xFF_FFFF)),
+                })
+            })
+            .collect();
+        let body = serde_json::json!({ "swatches": sw, "ageGender": item.age_gender, "bodyType": item.body_type });
+        return reply(200, "application/json", serde_json::to_vec(&body).unwrap());
+    }
+    let Some(mut o) = Opened::open(&path) else { return fail("No se pudo abrir el archivo.") };
+    // Objetos: `osw` (los OBJD del archivo que usan el mismo modelo: los colores del objeto).
+    if what == "osw" {
+        let Some(d) = o.read(&key) else { return fail("No se encontró el objeto en el archivo.") };
+        let Some(model) = objd_model(&d) else {
+            return reply(200, "application/json", b"[]".to_vec());
+        };
+        let objds: Vec<ResourceKey> = o.map.keys().filter(|k| k.type_id == key.type_id).copied().collect();
+        let mut same: Vec<String> = objds
+            .into_iter()
+            .filter(|k| o.read(k).and_then(|d| objd_model(&d)) == Some(model))
+            .map(|k| format!("{:08X}:{:08X}:{:016X}", k.type_id, k.group, k.instance))
+            .collect();
+        same.sort();
+        return reply(200, "application/json", serde_json::to_vec(&same).unwrap());
+    }
+    // Objetos: `ost` (los estados que cambian alguna textura, con su nombre en pantalla).
+    if what == "ost" {
+        return match with_object_model(&mut o, &key, other, dbpf::object_states) {
+            Ok(states) => {
+                let mut unknown = 0;
+                let list: Vec<serde_json::Value> = states
+                    .iter()
+                    .map(|&s| {
+                        let name = state_name(s).map(String::from).unwrap_or_else(|| {
+                            unknown += 1;
+                            format!("Estado {}", unknown + 1)
+                        });
+                        serde_json::json!({ "state": format!("{s:08X}"), "name": name })
+                    })
+                    .collect();
+                reply(200, "application/json", serde_json::to_vec(&list).unwrap())
+            }
+            Err(e) => fail(&e),
+        };
+    }
+    // Objetos: `obj` (mallas del modelo) y `otex<n>` (textura de la malla n), con la clave del OBJD.
+    if what == "obj" || what.starts_with("otex") {
+        let meshes = match object_model(&mut o, &key, other, state) {
+            Ok(m) => m,
+            Err(e) => return fail(&e),
+        };
+        if what == "obj" {
+            return reply(200, "application/octet-stream", encode(meshes.into_iter().map(|m| m.mesh).collect()));
+        }
+        let Some(k) = what[4..].parse::<usize>().ok().and_then(|n| meshes.get(n)).and_then(|m| m.diffuse) else {
+            return fail("Esta malla no tiene textura.");
+        };
+        return match texture_png(&mut o, other, k, true) {
+            Ok(png) => reply(200, "image/png", png),
+            Err(e) => fail(&e),
+        };
+    }
+    let casp = match o.casp(&key) {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    match what {
+        "mesh" => {
+            let keys = casp.best_meshes();
+            if keys.is_empty() {
+                return fail("Esta parte no tiene malla propia (por ejemplo, maquillaje o detalles de piel).");
+            }
+            let mut meshes = Vec::new();
+            let mut missing = 0;
+            for k in keys {
+                // Si no está en el archivo, puede ser una malla del juego que el CC reusa.
+                match o.read(&k).or_else(|| elsewhere(other, &k)).map(|d| dbpf::parse_geom(&d)) {
+                    Some(Ok(m)) => meshes.push(m),
+                    Some(Err(_)) => return fail("La malla tiene un formato que todavía no se puede leer."),
+                    None => missing += 1,
+                }
+            }
+            if meshes.is_empty() {
+                return fail(if missing > 0 {
+                    "No se encontró la malla ni en Mods ni en el juego."
+                } else {
+                    "No hay mallas para mostrar."
+                });
+            }
+            reply(200, "application/octet-stream", encode(meshes))
+        }
+        "tex" => {
+            let Some(k) = casp.diffuse() else { return fail("Sin textura principal.") };
+            match texture_png(&mut o, other, k, false) {
+                Ok(png) => reply(200, "image/png", png),
+                Err(e) => fail(&e),
+            }
+        }
+        _ => fail("Pedido inválido."),
+    }
+}
