@@ -6,6 +6,9 @@ Organizador de mods y CC para Los Sims 4. Proyecto independiente, sin relación 
 
 Herramienta en Rust para inspeccionar, combinar y ordenar mods y CC de Los Sims 4.
 
+> **Historial:** se desarrolló sin control de versiones hasta noviembre de 2026; el primer commit es la primera versión
+> publicada, con todo lo hecho hasta ese momento.
+
 ## Estado
 
 **Etapa 1 (lista):** lectura y escritura de archivos `.package` (formato DBPF 2.1).
