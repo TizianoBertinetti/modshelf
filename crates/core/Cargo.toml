@@ -1,0 +1,12 @@
+[package]
+name = "s4core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Escaneo de la carpeta Mods: agrupa recursos en ítems y detecta conflictos"
+
+[dependencies]
+dbpf = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+bincode = { workspace = true }
+zip = { version = "2", default-features = false, features = ["deflate"] }

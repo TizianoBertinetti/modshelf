@@ -1,0 +1,516 @@
+//! Escaneo de la carpeta `Mods`: lee cada `.package`, agrupa sus recursos en ítems
+//! (prendas, peinados, objetos) y detecta claves repetidas entre archivos.
+//!
+//! El índice de cada archivo se guarda en una caché en disco; un archivo solo se vuelve
+//! a leer si cambió su tamaño o su fecha.
+
+pub mod edit;
+pub mod install;
+mod index;
+pub mod names;
+pub mod tray;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use dbpf::ResourceKey;
+use serde::{Deserialize, Serialize};
+
+pub use index::{index_package, index_quick, index_with_resources, Item, ItemKind, PackageIndex, Swatch};
+
+/// Profundidad máxima (en carpetas, contando desde `Mods`) a la que el juego carga scripts.
+pub const SCRIPT_MAX_DEPTH: usize = 1;
+const CACHE_VERSION: u32 = 4;
+
+#[derive(Debug, Clone)]
+pub struct PackageFile {
+    /// Ruta relativa a `Mods`, con `\` como separador.
+    pub rel: String,
+    pub index: PackageIndex,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptFile {
+    pub rel: String,
+    pub size: u64,
+    /// Carpetas entre `Mods` y el archivo.
+    pub depth: usize,
+}
+
+/// Una misma clave definida en más de un archivo: el juego usa solo una.
+#[derive(Debug, Clone)]
+pub struct Conflict {
+    /// Índices en `Library::packages`, ordenados.
+    pub packages: Vec<usize>,
+    pub keys: Vec<ResourceKey>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Library {
+    pub root: PathBuf,
+    pub packages: Vec<PackageFile>,
+    pub scripts: Vec<ScriptFile>,
+    /// Agrupados por conjunto de archivos involucrados.
+    pub conflicts: Vec<Conflict>,
+    /// Archivos que hubo que leer (el resto salió de la caché).
+    pub reindexed: usize,
+    /// Si no se pudo guardar la caché (el próximo escaneo va a leer todo de nuevo).
+    pub cache_error: Option<String>,
+}
+
+impl Library {
+    /// Para cada clave en conflicto, en qué archivos está.
+    pub fn conflict_map(&self) -> HashMap<ResourceKey, &[usize]> {
+        let mut m = HashMap::new();
+        for c in &self.conflicts {
+            for k in &c.keys {
+                m.insert(*k, c.packages.as_slice());
+            }
+        }
+        m
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Cache {
+    version: u32,
+    entries: HashMap<String, PackageIndex>,
+}
+
+/// Formato de la versión 3 (sin `partial`): se convierte al abrir, así una actualización
+/// de Modshelf no obliga a volver a leer toda la carpeta.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct PackageIndexV3 {
+    size: u64,
+    modified: u64,
+    resource_count: u32,
+    items: Vec<Item>,
+    loose: BTreeMap<u32, u32>,
+    keys: Vec<ResourceKey>,
+    unreadable: u32,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct CacheV3 {
+    #[allow(dead_code)]
+    version: u32,
+    entries: HashMap<String, PackageIndexV3>,
+}
+
+fn load_cache(path: &Path) -> Cache {
+    let Ok(b) = std::fs::read(path) else { return Cache::default() };
+    // bincode escribe primero la versión, como u32 en little endian.
+    let version = b.get(..4).map(|v| u32::from_le_bytes(v.try_into().unwrap()));
+    match version {
+        Some(CACHE_VERSION) => bincode::deserialize::<Cache>(&b).unwrap_or_default(),
+        Some(3) => bincode::deserialize::<CacheV3>(&b).map_or_else(
+            |_| Cache::default(),
+            |old| Cache {
+                version: CACHE_VERSION,
+                entries: old
+                    .entries
+                    .into_iter()
+                    .map(|(rel, o)| {
+                        let idx = PackageIndex {
+                            size: o.size,
+                            modified: o.modified,
+                            resource_count: o.resource_count,
+                            items: o.items,
+                            loose: o.loose,
+                            keys: o.keys,
+                            unreadable: o.unreadable,
+                            error: o.error,
+                            partial: false,
+                        };
+                        (rel, idx)
+                    })
+                    .collect(),
+            },
+        ),
+        _ => Cache::default(),
+    }
+}
+
+/// Un solo guardado a la vez (el refresco y la lectura en segundo plano pueden coincidir).
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+fn save_cache(path: &Path, cache: &Cache) -> std::io::Result<()> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = bincode::serialize(cache).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    // Con AppData virtualizado (apps empaquetadas) renombrar puede fallar: se copia y se borra.
+    if std::fs::rename(&tmp, path).is_err() {
+        std::fs::copy(&tmp, path)?;
+        std::fs::remove_file(&tmp)?;
+    }
+    Ok(())
+}
+
+struct Found {
+    path: PathBuf,
+    rel: String,
+    size: u64,
+    modified: u64,
+}
+
+fn walk(root: &Path, dir: &Path, depth: usize, packages: &mut Vec<Found>, scripts: &mut Vec<ScriptFile>) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut children: Vec<_> = read.filter_map(|e| e.ok()).collect();
+    children.sort_by_key(|e| e.file_name());
+    for child in children {
+        let path = child.path();
+        let Ok(meta) = child.metadata() else { continue };
+        if meta.is_dir() {
+            walk(root, &path, depth + 1, packages, scripts);
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('/', "\\");
+        match ext.as_deref() {
+            Some("package") => packages.push(Found {
+                path,
+                rel,
+                size: meta.len(),
+                modified: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs()),
+            }),
+            Some("ts4script") => scripts.push(ScriptFile { rel, size: meta.len(), depth }),
+            _ => {}
+        }
+    }
+}
+
+/// Progreso del escaneo: `(archivos listos, total)`.
+pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Sync);
+
+/// Escanea `mods`. Usa y actualiza la caché en `cache_path` si se indica.
+pub fn scan(mods: &Path, cache_path: Option<&Path>, progress: Progress) -> Library {
+    scan_with(mods, cache_path, default_workers(), progress)
+}
+
+/// Hilos para leer en paralelo en un disco sólido.
+pub fn default_workers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).min(8)
+}
+
+/// Como [`scan`], eligiendo cuántos archivos se leen a la vez.
+pub fn scan_with(mods: &Path, cache_path: Option<&Path>, workers: usize, progress: Progress) -> Library {
+    scan_impl(mods, cache_path, workers, false, progress)
+}
+
+/// Primera fase: los archivos nuevos o cambiados se leen solo hasta su índice (`partial`),
+/// lo que alcanza para la lista y los conflictos. Los ítems se completan después con
+/// [`pending_details`], [`index_package`] y [`apply_details`].
+pub fn scan_quick(mods: &Path, cache_path: Option<&Path>, workers: usize, progress: Progress) -> Library {
+    scan_impl(mods, cache_path, workers, true, progress)
+}
+
+fn scan_impl(mods: &Path, cache_path: Option<&Path>, workers: usize, quick: bool, progress: Progress) -> Library {
+    let mut found = Vec::new();
+    let mut scripts = Vec::new();
+    walk(mods, mods, 0, &mut found, &mut scripts);
+
+    let mut cache = cache_path.map(load_cache).unwrap_or_default();
+    let total = found.len();
+    let mut results: Vec<Option<PackageIndex>> = found
+        .iter()
+        .map(|f| {
+            cache
+                .entries
+                .get(&f.rel)
+                .filter(|c| c.size == f.size && c.modified == f.modified && (quick || !c.partial))
+                .cloned()
+        })
+        .collect();
+    let pending: Vec<usize> = (0..total).filter(|&i| results[i].is_none()).collect();
+    let done = AtomicUsize::new(total - pending.len());
+    progress(done.load(Ordering::Relaxed), total);
+
+    // Lectura en paralelo de los archivos que no estaban en la caché.
+    let next = AtomicUsize::new(0);
+    let fresh: Mutex<Vec<(usize, PackageIndex)>> = Mutex::new(Vec::new());
+    let workers = workers.max(1);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&i) = pending.get(n) else { break };
+                let f = &found[i];
+                let idx = if quick { index_quick(&f.path, f.size, f.modified) } else { index_package(&f.path, f.size, f.modified) };
+                fresh.lock().unwrap().push((i, idx));
+                progress(done.fetch_add(1, Ordering::Relaxed) + 1, total);
+            });
+        }
+    });
+    for (i, idx) in fresh.into_inner().unwrap() {
+        results[i] = Some(idx);
+    }
+
+    let packages: Vec<PackageFile> = found
+        .iter()
+        .zip(results)
+        .map(|(f, idx)| PackageFile { rel: f.rel.clone(), index: idx.unwrap_or_default() })
+        .collect();
+
+    let mut cache_error = None;
+    // Solo se reescribe la caché si algo cambió.
+    let unchanged = pending.is_empty() && cache.entries.len() == packages.len();
+    if let Some(path) = cache_path.filter(|_| !unchanged) {
+        cache.version = CACHE_VERSION;
+        cache.entries = packages.iter().map(|p| (p.rel.clone(), p.index.clone())).collect();
+        cache_error = save_cache(path, &cache).err().map(|e| e.to_string());
+    }
+
+    let conflicts = find_conflicts(&packages);
+    Library { root: mods.to_path_buf(), packages, scripts, conflicts, reindexed: pending.len(), cache_error }
+}
+
+/// Orden de las rutas igual al del recorrido de carpetas (por nombre, nivel por nivel).
+fn rel_key(rel: &str) -> Vec<&str> {
+    rel.split('\\').collect()
+}
+
+/// Biblioteca armada solo con la caché, sin tocar la carpeta Mods: sirve para mostrar algo
+/// al instante mientras se revisa en segundo plano qué cambió. Sin scripts (no están en la caché).
+pub fn load_cached(mods: &Path, cache_path: &Path) -> Option<Library> {
+    let cache = load_cache(cache_path);
+    if cache.entries.is_empty() {
+        return None;
+    }
+    let mut packages: Vec<PackageFile> = cache.entries.into_iter().map(|(rel, index)| PackageFile { rel, index }).collect();
+    packages.sort_by(|a, b| rel_key(&a.rel).cmp(&rel_key(&b.rel)));
+    let conflicts = find_conflicts(&packages);
+    Some(Library { root: mods.to_path_buf(), packages, scripts: Vec::new(), conflicts, reindexed: 0, cache_error: None })
+}
+
+/// Vuelve a leer solo estos archivos (rutas relativas a Mods) después de un cambio:
+/// los que ya no existen se sacan, los nuevos se agregan en su lugar. Recalcula los conflictos.
+/// No guarda la caché: para eso está [`save_library_cache`].
+pub fn update_files(lib: &mut Library, rels: &[String]) {
+    for rel in rels {
+        let path = lib.root.join(rel);
+        let lower = rel.to_ascii_lowercase();
+        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file());
+        if lower.ends_with(".package") {
+            // Búsqueda lineal: el orden del Explorador no siempre coincide con el de texto.
+            let pos = lib.packages.iter().position(|p| p.rel.eq_ignore_ascii_case(rel)).ok_or_else(|| {
+                lib.packages.iter().position(|p| rel_key(&p.rel) > rel_key(rel)).unwrap_or(lib.packages.len())
+            });
+            match (meta, pos) {
+                (Some(m), pos) => {
+                    let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                    let file = PackageFile { rel: rel.clone(), index: index_package(&path, m.len(), modified) };
+                    match pos {
+                        Ok(i) => lib.packages[i] = file,
+                        Err(i) => lib.packages.insert(i, file),
+                    }
+                }
+                (None, Ok(i)) => {
+                    lib.packages.remove(i);
+                }
+                (None, Err(_)) => {}
+            }
+        } else if lower.ends_with(".ts4script") {
+            lib.scripts.retain(|s| &s.rel != rel);
+            if let Some(m) = meta {
+                let depth = rel.split('\\').count() - 1;
+                lib.scripts.push(ScriptFile { rel: rel.clone(), size: m.len(), depth });
+                lib.scripts.sort_by(|a, b| rel_key(&a.rel).cmp(&rel_key(&b.rel)));
+            }
+        }
+    }
+    lib.conflicts = find_conflicts(&lib.packages);
+    lib.reindexed = rels.len();
+}
+
+/// Archivos a los que les falta leer los ítems: `(ruta relativa, tamaño, fecha)`, de menor a
+/// mayor tamaño, así la mayoría de los archivos queda completa enseguida.
+pub fn pending_details(lib: &Library) -> Vec<(String, u64, u64)> {
+    let mut v: Vec<(String, u64, u64)> =
+        lib.packages.iter().filter(|p| p.index.partial).map(|p| (p.rel.clone(), p.index.size, p.index.modified)).collect();
+    v.sort_by_key(|x| x.1);
+    v
+}
+
+/// Pone el índice completo de un archivo leído en segundo plano. Se descarta (y devuelve false)
+/// si el archivo cambió o desapareció mientras tanto, o si ya tenía su índice completo.
+/// Las claves de conflicto son las mismas en las dos fases, así que los conflictos no cambian.
+pub fn apply_details(lib: &mut Library, rel: &str, mut index: PackageIndex) -> bool {
+    let Some(p) = lib.packages.iter_mut().find(|p| p.rel == rel) else { return false };
+    if !p.index.partial || p.index.size != index.size || p.index.modified != index.modified || index.partial {
+        return false;
+    }
+    // Se conservan las claves de la primera fase: si la lectura completa falló a mitad de camino,
+    // el archivo sigue contando para los conflictos igual que antes.
+    index.keys = std::mem::take(&mut p.index.keys);
+    p.index = index;
+    true
+}
+
+/// Guarda la caché con el estado actual de la biblioteca.
+pub fn save_library_cache(lib: &Library, cache_path: &Path) -> std::io::Result<()> {
+    let cache = Cache { version: CACHE_VERSION, entries: lib.packages.iter().map(|p| (p.rel.clone(), p.index.clone())).collect() };
+    save_cache(cache_path, &cache)
+}
+
+fn find_conflicts(packages: &[PackageFile]) -> Vec<Conflict> {
+    let mut all: Vec<(ResourceKey, u32)> = packages
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| p.index.keys.iter().map(move |k| (*k, i as u32)))
+        .collect();
+    all.sort_unstable();
+    let mut by_set: BTreeMap<Vec<usize>, Vec<ResourceKey>> = BTreeMap::new();
+    for run in all.chunk_by(|a, b| a.0 == b.0) {
+        if run.len() > 1 {
+            let mut pkgs: Vec<usize> = run.iter().map(|r| r.1 as usize).collect();
+            pkgs.dedup();
+            if pkgs.len() > 1 {
+                by_set.entry(pkgs).or_default().push(run[0].0);
+            }
+        }
+    }
+    by_set.into_iter().map(|(packages, keys)| Conflict { packages, keys }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbpf::{PackageWriter, RawResource};
+
+    fn pkg(path: &Path, inst: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut w = PackageWriter::new();
+        w.add(RawResource::uncompressed(ResourceKey::new(0x0333_406C, 0, inst), b"<t/>".to_vec()));
+        w.write_to_path(path).unwrap();
+    }
+
+    #[test]
+    fn cached_load_and_incremental_update_match_full_scan() {
+        let d = std::env::temp_dir().join("s4core-lib").join("update");
+        let _ = std::fs::remove_dir_all(&d);
+        let mods = d.join("Mods");
+        pkg(&mods.join("B").join("b.package"), 1);
+        pkg(&mods.join("a.package"), 1); // misma clave que b: conflicto
+        let cache = d.join("c.bin");
+        let first = scan(&mods, Some(&cache), &|_, _| {});
+        assert_eq!(first.conflicts.len(), 1);
+
+        let cached = load_cached(&mods, &cache).unwrap();
+        let rels = |l: &Library| l.packages.iter().map(|p| p.rel.clone()).collect::<Vec<_>>();
+        assert_eq!(rels(&cached), rels(&first));
+        assert_eq!(cached.conflicts.len(), 1);
+
+        // Cambios: se borra a, aparece c, se agrega un script.
+        let mut lib = cached;
+        std::fs::remove_file(mods.join("a.package")).unwrap();
+        pkg(&mods.join("C").join("c.package"), 2);
+        std::fs::write(mods.join("C").join("m.ts4script"), b"py").unwrap();
+        update_files(&mut lib, &["a.package".into(), "C\\c.package".into(), "C\\m.ts4script".into()]);
+        let full = scan(&mods, None, &|_, _| {});
+        assert_eq!(rels(&lib), rels(&full));
+        assert!(lib.conflicts.is_empty());
+        assert_eq!(lib.scripts.len(), 1);
+        assert_eq!(lib.scripts[0].depth, 1);
+    }
+
+    #[test]
+    fn quick_scan_then_details_matches_full_scan() {
+        let d = std::env::temp_dir().join("s4core-lib").join("quick");
+        let _ = std::fs::remove_dir_all(&d);
+        let mods = d.join("Mods");
+        pkg(&mods.join("a.package"), 1);
+        pkg(&mods.join("B").join("b.package"), 1);
+        pkg(&mods.join("c.package"), 3);
+        let cache = d.join("c.bin");
+        let mut lib = scan_quick(&mods, Some(&cache), 2, &|_, _| {});
+        assert!(lib.packages.iter().all(|p| p.index.partial));
+        assert_eq!(lib.conflicts.len(), 1);
+
+        // Con la caché de la primera fase, la próxima apertura sigue sabiendo qué falta.
+        let again = scan_quick(&mods, Some(&cache), 2, &|_, _| {});
+        assert_eq!(again.reindexed, 0);
+        assert_eq!(pending_details(&again).len(), 3);
+
+        // Un archivo cambia antes de que llegue su lectura completa: esa lectura se descarta.
+        let pending = pending_details(&lib);
+        let stale = index_package(&mods.join("c.package"), 1, 1);
+        assert!(!apply_details(&mut lib, "c.package", stale));
+        for (rel, size, modified) in pending {
+            assert!(apply_details(&mut lib, &rel, index_package(&mods.join(&rel), size, modified)));
+        }
+        assert!(pending_details(&lib).is_empty());
+        save_library_cache(&lib, &cache).unwrap();
+
+        let full = scan(&mods, Some(&cache), &|_, _| {});
+        assert_eq!(full.reindexed, 0, "la caché completa no se vuelve a leer");
+        let summary = |l: &Library| l.packages.iter().map(|p| (p.rel.clone(), p.index.keys.clone(), p.index.partial)).collect::<Vec<_>>();
+        assert_eq!(summary(&lib), summary(&full));
+        assert_eq!(lib.conflicts.len(), full.conflicts.len());
+
+        // Una caché parcial no le sirve al escaneo completo: lee lo que falta.
+        let _ = std::fs::remove_file(&cache);
+        scan_quick(&mods, Some(&cache), 2, &|_, _| {});
+        let full = scan(&mods, Some(&cache), &|_, _| {});
+        assert_eq!(full.reindexed, 3);
+        assert!(full.packages.iter().all(|p| !p.index.partial));
+    }
+
+    #[test]
+    fn version_3_cache_is_converted() {
+        let d = std::env::temp_dir().join("s4core-lib").join("v3");
+        let _ = std::fs::remove_dir_all(&d);
+        let mods = d.join("Mods");
+        pkg(&mods.join("a.package"), 1);
+        let now = scan(&mods, None, &|_, _| {});
+        let p = &now.packages[0].index;
+        let old = CacheV3 {
+            version: 3,
+            entries: [(
+                "a.package".to_string(),
+                PackageIndexV3 {
+                    size: p.size,
+                    modified: p.modified,
+                    resource_count: p.resource_count,
+                    items: p.items.clone(),
+                    loose: p.loose.clone(),
+                    keys: p.keys.clone(),
+                    unreadable: p.unreadable,
+                    error: None,
+                },
+            )]
+            .into(),
+        };
+        let cache = d.join("c.bin");
+        std::fs::write(&cache, bincode::serialize(&old).unwrap()).unwrap();
+        let lib = scan(&mods, Some(&cache), &|_, _| {});
+        assert_eq!(lib.reindexed, 0);
+        assert!(!lib.packages[0].index.partial);
+    }
+
+    #[test]
+    fn scan_with_one_worker_gives_same_result() {
+        let d = std::env::temp_dir().join("s4core-lib").join("workers");
+        let _ = std::fs::remove_dir_all(&d);
+        for i in 0..6 {
+            pkg(&d.join(format!("p{i}.package")), i);
+        }
+        let a = scan_with(&d, None, 1, &|_, _| {});
+        let b = scan_with(&d, None, 8, &|_, _| {});
+        assert_eq!(a.packages.len(), 6);
+        assert_eq!(a.packages.iter().map(|p| &p.rel).collect::<Vec<_>>(), b.packages.iter().map(|p| &p.rel).collect::<Vec<_>>());
+    }
+}

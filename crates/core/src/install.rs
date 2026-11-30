@@ -1,0 +1,401 @@
+//! Instalar mods: preparar lo que el usuario soltó (archivos comprimidos, `.package`,
+//! `.ts4script`, carpetas) en una carpeta temporal fuera de Mods, y después copiar cada
+//! archivo a su destino con copia de seguridad de lo que se reemplace.
+
+use std::path::{Component, Path, PathBuf};
+
+use crate::edit::{EditError, EditResult};
+
+/// Límite de lo que se descomprime de un solo archivo (contra archivos comprimidos maliciosos).
+const MAX_UNPACKED: u64 = 8 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileKind {
+    Package,
+    Script,
+    /// Leeme, imágenes, etc.: no se instalan.
+    Other,
+}
+
+impl FileKind {
+    pub fn of(name: &str) -> Self {
+        let n = name.to_ascii_lowercase();
+        if n.ends_with(".package") {
+            Self::Package
+        } else if n.ends_with(".ts4script") {
+            Self::Script
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Un archivo listo para instalar.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    /// Índice de la entrada original (archivo comprimido, carpeta o archivo suelto).
+    pub source: usize,
+    /// Dónde está ahora (en la carpeta temporal, o el original si era suelto).
+    pub path: PathBuf,
+    /// Ruta dentro del comprimido o carpeta, con `/`.
+    pub inner: String,
+    pub size: u64,
+    pub kind: FileKind,
+}
+
+/// Programas externos para formatos que no se leen directamente.
+#[derive(Debug, Clone, Default)]
+pub struct Tools {
+    /// `UnRAR.exe` o `WinRAR.exe`.
+    pub unrar: Option<PathBuf>,
+    /// `WinRAR.exe` o `7z.exe` (para `.7z`).
+    pub seven: Option<PathBuf>,
+}
+
+impl Tools {
+    /// Busca WinRAR y 7-Zip en las ubicaciones habituales.
+    pub fn detect() -> Self {
+        let pf: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+            .iter()
+            .filter_map(|v| std::env::var_os(v).map(PathBuf::from))
+            .collect();
+        let find = |rel: &str| pf.iter().map(|p| p.join(rel)).find(|p| p.is_file());
+        let winrar = find("WinRAR\\WinRAR.exe");
+        Tools {
+            unrar: find("WinRAR\\UnRAR.exe").or_else(|| winrar.clone()),
+            seven: find("7-Zip\\7z.exe").or(winrar),
+        }
+    }
+}
+
+fn other(msg: impl Into<String>) -> EditError {
+    EditError::Io(std::io::Error::other(msg.into()))
+}
+
+/// Ruta segura dentro de `base`: sin `..`, sin raíz ni unidad.
+fn safe_join(base: &Path, inner: &str) -> Option<PathBuf> {
+    let mut out = base.to_path_buf();
+    let mut any = false;
+    for c in Path::new(&inner.replace('\\', "/")).components() {
+        match c {
+            Component::Normal(p) => {
+                out.push(p);
+                any = true;
+            }
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    any.then_some(out)
+}
+
+fn unzip(archive: &Path, dest: &Path) -> EditResult<()> {
+    let file = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| other(format!("zip inválido: {e}")))?;
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| other(format!("zip inválido: {e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(out) = safe_join(dest, entry.name()) else {
+            return Err(other(format!("el comprimido tiene una ruta no permitida: {}", entry.name())));
+        };
+        total += entry.size();
+        if total > MAX_UNPACKED {
+            return Err(other("el comprimido ocupa demasiado al descomprimirlo"));
+        }
+        if let Some(dir) = out.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut f = std::fs::File::create(&out)?;
+        std::io::copy(&mut entry, &mut f)?;
+    }
+    Ok(())
+}
+
+fn run_tool(exe: &Path, archive: &Path, dest: &Path) -> EditResult<()> {
+    let name = exe.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let mut cmd = std::process::Command::new(exe);
+    if name == "7z.exe" {
+        cmd.arg("x").arg("-y").arg(format!("-o{}", dest.display())).arg(archive);
+    } else {
+        // UnRAR / WinRAR: x, sin preguntar, sin ventana; la carpeta destino termina en barra.
+        cmd.args(["x", "-y", "-ibck", "-inul"]).arg(archive).arg(format!("{}\\", dest.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let status = cmd.status()?;
+    if !status.success() {
+        return Err(other(format!("no se pudo descomprimir {} (código {:?})", archive.display(), status.code())));
+    }
+    Ok(())
+}
+
+fn walk(root: &Path, dir: &Path, source: usize, out: &mut Vec<Staged>) -> std::io::Result<()> {
+    let mut children: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    children.sort_by_key(|e| e.file_name());
+    for c in children {
+        let path = c.path();
+        let meta = c.metadata()?;
+        if meta.is_dir() {
+            walk(root, &path, source, out)?;
+        } else {
+            let inner = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let kind = FileKind::of(&inner);
+            out.push(Staged { source, path, inner, size: meta.len(), kind });
+        }
+    }
+    Ok(())
+}
+
+/// Prepara las entradas: descomprime en `staging` y lista todo lo que hay.
+/// Los `.package` y `.ts4script` sueltos no se copian: se usan desde donde están.
+pub fn stage(inputs: &[PathBuf], staging: &Path, tools: &Tools) -> EditResult<Vec<Staged>> {
+    std::fs::create_dir_all(staging)?;
+    let mut out = Vec::new();
+    for (i, input) in inputs.iter().enumerate() {
+        if input.is_dir() {
+            walk(input, input, i, &mut out)?;
+            continue;
+        }
+        let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        let ext = lower.rsplit('.').next().unwrap_or("");
+        if matches!(ext, "zip" | "rar" | "7z") {
+            let dest = staging.join(format!("{i}"));
+            std::fs::create_dir_all(&dest)?;
+            match ext {
+                "zip" => unzip(input, &dest)?,
+                "rar" => run_tool(tools.unrar.as_deref().ok_or_else(|| other("Para abrir .rar hace falta WinRAR instalado."))?, input, &dest)?,
+                _ => run_tool(tools.seven.as_deref().ok_or_else(|| other("Para abrir .7z hace falta WinRAR o 7-Zip instalado."))?, input, &dest)?,
+            }
+            // Las herramientas externas ya controlan las rutas, pero se comprueba igual.
+            let canon = dest.canonicalize()?;
+            let mut found = Vec::new();
+            walk(&dest, &dest, i, &mut found)?;
+            for f in &found {
+                if !f.path.canonicalize()?.starts_with(&canon) {
+                    return Err(other("el comprimido tiene una ruta no permitida"));
+                }
+            }
+            out.extend(found);
+        } else {
+            let size = std::fs::metadata(input)?.len();
+            out.push(Staged { source: i, path: input.clone(), inner: name.clone(), size, kind: FileKind::of(&name) });
+        }
+    }
+    Ok(out)
+}
+
+/// Qué hacer si el destino ya existe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnExisting {
+    /// El que estaba va a la copia de seguridad (actualizar un mod).
+    Replace,
+    /// Se instala con otro nombre: `nombre (2).package`.
+    KeepBoth,
+    Skip,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallItem {
+    pub from: PathBuf,
+    /// Carpeta destino relativa a Mods (vacía = Mods).
+    pub folder: String,
+    pub name: String,
+    pub on_existing: OnExisting,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InstallOutcome {
+    pub created: Vec<String>,
+    /// Reemplazados: (ruta relativa, copia de seguridad).
+    pub replaced: Vec<(String, PathBuf)>,
+    pub skipped: usize,
+    pub bytes: u64,
+}
+
+fn rel_join(folder: &str, name: &str) -> String {
+    let f = folder.trim_matches(['\\', '/']).replace('/', "\\");
+    if f.is_empty() {
+        name.to_string()
+    } else {
+        format!("{f}\\{name}")
+    }
+}
+
+/// Profundidad de una carpeta relativa a Mods (`""` = 0, `"A"` = 1, `"A\\B"` = 2).
+pub fn depth(folder: &str) -> usize {
+    folder.split(['\\', '/']).filter(|s| !s.is_empty()).count()
+}
+
+/// Copia cada archivo a su destino. Si algo falla, se deshace lo hecho.
+pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditResult<InstallOutcome> {
+    for it in items {
+        if it.name.contains(['\\', '/', ':']) || it.name.is_empty() {
+            return Err(other(format!("nombre no permitido: {}", it.name)));
+        }
+        if safe_join(mods, &it.folder).is_none() && !it.folder.trim_matches(['\\', '/']).is_empty() {
+            return Err(other(format!("carpeta no permitida: {}", it.folder)));
+        }
+        if FileKind::of(&it.name) == FileKind::Script && depth(&it.folder) > crate::SCRIPT_MAX_DEPTH {
+            return Err(other(format!("{}: el juego no carga scripts a más de {} carpeta dentro de Mods", it.name, crate::SCRIPT_MAX_DEPTH)));
+        }
+    }
+    let mut out = InstallOutcome::default();
+    let mut dir: Option<PathBuf> = None;
+    let undo = |out: &InstallOutcome| {
+        let _ = crate::edit::undo_change(mods, &out.replaced, &out.created, backup_root);
+    };
+    for it in items {
+        let mut rel = rel_join(&it.folder, &it.name);
+        let mut target = mods.join(&rel);
+        if target.exists() {
+            match it.on_existing {
+                OnExisting::Skip => {
+                    out.skipped += 1;
+                    continue;
+                }
+                OnExisting::KeepBoth => {
+                    let (stem, ext) = it.name.rsplit_once('.').unwrap_or((&it.name, ""));
+                    let mut n = 2;
+                    while target.exists() {
+                        rel = rel_join(&it.folder, &format!("{stem} ({n}).{ext}"));
+                        target = mods.join(&rel);
+                        n += 1;
+                    }
+                }
+                OnExisting::Replace => {
+                    let d = dir.get_or_insert_with(|| crate::edit::new_backup_dir(backup_root));
+                    let b = crate::edit::rel_in(d, &rel);
+                    if let Err(e) = crate::edit::move_file(&target, &b) {
+                        undo(&out);
+                        return Err(e.into());
+                    }
+                    out.replaced.push((rel.clone(), b));
+                }
+            }
+        }
+        let step = (|| -> std::io::Result<u64> {
+            if let Some(d) = target.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            let mut tmp = target.as_os_str().to_owned();
+            tmp.push(".modshelf-tmp");
+            let n = std::fs::copy(&it.from, &tmp)?;
+            std::fs::rename(&tmp, &target)?;
+            Ok(n)
+        })();
+        match step {
+            Ok(n) => {
+                out.bytes += n;
+                out.created.push(rel);
+            }
+            Err(e) => {
+                undo(&out);
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join("s4core-install").join(name);
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn make_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in files {
+            z.start_file(*name, opts).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn stages_zip_and_loose_files() {
+        let d = dir("stage");
+        let zip_path = d.join("MiMod.zip");
+        make_zip(&zip_path, &[("MiMod/MiMod.ts4script", b"py"), ("MiMod/MiMod.package", b"DBPF"), ("LEEME.txt", b"hola")]);
+        let loose = d.join("Pelo.package");
+        std::fs::write(&loose, b"DBPF").unwrap();
+        let s = stage(&[zip_path, loose.clone()], &d.join("staging"), &Tools::default()).unwrap();
+        let mut got: Vec<(usize, &str, FileKind)> = s.iter().map(|x| (x.source, x.inner.as_str(), x.kind)).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                (0, "LEEME.txt", FileKind::Other),
+                (0, "MiMod/MiMod.package", FileKind::Package),
+                (0, "MiMod/MiMod.ts4script", FileKind::Script),
+                (1, "Pelo.package", FileKind::Package),
+            ]
+        );
+        assert_eq!(s.iter().find(|x| x.source == 1).unwrap().path, loose);
+    }
+
+    #[test]
+    fn zip_slip_is_refused() {
+        let d = dir("slip");
+        let zip_path = d.join("malo.zip");
+        make_zip(&zip_path, &[("../../fuera.package", b"x")]);
+        assert!(stage(&[zip_path], &d.join("staging"), &Tools::default()).is_err());
+        assert!(!d.join("fuera.package").exists());
+    }
+
+    #[test]
+    fn install_replaces_keeps_both_and_undo_restores() {
+        let d = dir("install");
+        let mods = d.join("Mods");
+        std::fs::create_dir_all(mods.join("CC")).unwrap();
+        std::fs::write(mods.join("CC").join("Viejo.package"), b"version 1").unwrap();
+        std::fs::write(mods.join("CC").join("Dos.package"), b"otro").unwrap();
+        let src = d.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("Viejo.package"), b"version 2").unwrap();
+        std::fs::write(src.join("Dos.package"), b"nuevo").unwrap();
+        std::fs::write(src.join("Mod.ts4script"), b"py").unwrap();
+        let items = vec![
+            InstallItem { from: src.join("Viejo.package"), folder: "CC".into(), name: "Viejo.package".into(), on_existing: OnExisting::Replace },
+            InstallItem { from: src.join("Dos.package"), folder: "CC".into(), name: "Dos.package".into(), on_existing: OnExisting::KeepBoth },
+            InstallItem { from: src.join("Mod.ts4script"), folder: "Mod".into(), name: "Mod.ts4script".into(), on_existing: OnExisting::Replace },
+        ];
+        let r = install(&mods, &items, &d.join("bk")).unwrap();
+        assert_eq!(std::fs::read(mods.join("CC/Viejo.package")).unwrap(), b"version 2");
+        assert_eq!(std::fs::read(mods.join("CC/Dos (2).package")).unwrap(), b"nuevo");
+        assert_eq!(r.created.len(), 3);
+        assert_eq!(r.replaced.len(), 1);
+        crate::edit::undo_change(&mods, &r.replaced, &r.created, &d.join("bk")).unwrap();
+        assert_eq!(std::fs::read(mods.join("CC/Viejo.package")).unwrap(), b"version 1");
+        assert!(!mods.join("CC/Dos (2).package").exists());
+        assert!(!mods.join("Mod/Mod.ts4script").exists());
+        assert_eq!(std::fs::read(mods.join("CC/Dos.package")).unwrap(), b"otro");
+        assert!(!mods.join("Mod").exists()); // la carpeta creada se borra al deshacer
+        assert!(mods.join("CC").exists());
+    }
+
+    #[test]
+    fn deep_scripts_are_refused() {
+        let d = dir("deep");
+        let mods = d.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(d.join("m.ts4script"), b"py").unwrap();
+        let items = vec![InstallItem { from: d.join("m.ts4script"), folder: "A\\B".into(), name: "m.ts4script".into(), on_existing: OnExisting::Skip }];
+        assert!(install(&mods, &items, &d.join("bk")).is_err());
+        assert!(!mods.join("A").exists());
+    }
+}

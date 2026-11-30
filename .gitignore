@@ -1,0 +1,9 @@
+/target
+/target-prueba
+*.err
+
+# Prototipos, capturas con CC de terceros y notas de diseño: no van al repo
+/design/
+
+# Configuración local de Claude Code
+/.claude/

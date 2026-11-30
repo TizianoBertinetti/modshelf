@@ -1,0 +1,15 @@
+[package]
+name = "s4mod"
+description = "Herramienta de línea de comandos para inspeccionar mods de Los Sims 4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "s4mod"
+path = "src/main.rs"
+
+[dependencies]
+dbpf.workspace = true
+clap.workspace = true
+s4core.workspace = true
