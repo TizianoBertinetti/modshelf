@@ -382,7 +382,7 @@ pub fn read_household(data: &[u8]) -> Option<Vec<TraySim>> {
                 let (1, Value::Bytes(o)) = (f, o) else { continue };
                 let Some(of) = fields(o) else { continue };
                 let inner = |n| bytes_field(&of, n).and_then(fields).and_then(|x| bytes_field(&x, 1));
-                let ids: Vec<u64> = inner(5).unwrap_or(&[]).chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+                let ids: Vec<u64> = inner(5).unwrap_or(&[]).as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
                 let mut types = Vec::new();
                 if let Some(b) = inner(7) {
                     let mut i = 0;

@@ -96,7 +96,7 @@ pub fn categories(key: &str) -> Result<Vec<Category>, String> {
             icon: c["iconUrl"].as_str().unwrap_or("").to_string(),
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 
@@ -363,7 +363,7 @@ pub fn recent_downloads(days: u64, installed: &dyn Fn(&str) -> bool) -> Vec<Down
             kind,
         });
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|a| std::cmp::Reverse(a.modified));
     out
 }
 

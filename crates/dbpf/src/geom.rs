@@ -51,7 +51,7 @@ impl<'a> R<'a> {
 }
 
 fn f32s(b: &[u8], n: usize) -> impl Iterator<Item = f32> + '_ {
-    b.chunks_exact(4).take(n).map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+    b.as_chunks::<4>().0.iter().take(n).map(|c| f32::from_le_bytes(*c))
 }
 
 /// En el juego, la GEOM viene dentro de un contenedor RCOL: versión, cantidades de recursos
@@ -150,8 +150,8 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
         let count = r.u32()? as usize;
         let idx = r.take(count * per)?;
         match per {
-            2 => m.indices.extend(idx.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32)),
-            4 => m.indices.extend(idx.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()))),
+            2 => m.indices.extend(idx.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32)),
+            4 => m.indices.extend(idx.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c))),
             n => return Err(GeomError::Unsupported(format!("índices de {n} bytes"))),
         }
     }
@@ -205,7 +205,7 @@ fn bone_hashes(data: &[u8], tgi_start: usize, bones: &[[u8; 4]]) -> Vec<u32> {
 /// Normales calculadas a partir de los triángulos, para mallas que no las traen.
 pub(crate) fn smooth_normals(m: &Mesh) -> Vec<[f32; 3]> {
     let mut n = vec![[0.0f32; 3]; m.positions.len()];
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
         let (pa, pb, pc) = (m.positions[a], m.positions[b], m.positions[c]);
         let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];

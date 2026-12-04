@@ -35,8 +35,9 @@ Proyecto independiente, sin relación con Electronic Arts ni Maxis.
 
 - Antes de reescribir un archivo, el original se copia entero a `The Sims 4\Modshelf_Backups`, fuera de Mods.
 - `Ctrl+Z` deshace cada operación, y se comprobó con SHA-256 que los archivos vuelven idénticos.
-- Con Los Sims 4 abierto no se escribe nada: lo comprueban la interfaz y el backend.
+- Con Los Sims 4 abierto no se escribe nada: lo comprueban la interfaz y el backend de forma nativa (Win32).
 - Los cambios se preparan completos antes de mover un solo archivo: si algo falla, no se toca nada.
+- Toda ruta que llega por IPC, descompresión o restauración se valida y canonicaliza dentro de `Mods` o `Modshelf_Backups` (sin traversal, symlinks ni nombres reservados de Windows), y la interfaz corre bajo CSP estricta sin scripts inline.
 
 ## Con una colección real
 
@@ -58,6 +59,7 @@ Necesita Windows 10/11 (WebView2) y [Rust](https://rustup.rs) estable.
 cargo build --release -p modshelf
 .\target\release\modshelf.exe
 cargo test --workspace
+cargo clippy --workspace --all-targets
 ```
 
 Para probar sin tocar la carpeta real: `$env:MODSHELF_MODS="C:\ruta\a\una\copia\Mods"` antes de abrir la app.
@@ -82,7 +84,8 @@ Para probar sin tocar la carpeta real: `$env:MODSHELF_MODS="C:\ruta\a\una\copia\
 | `crates/dbpf` | Lee y escribe el formato `.package` (DBPF 2.1): índice, recursos comprimidos (zlib y RefPack), partes de CAS, mallas, texturas y modelos |
 | `crates/core` | Escanea Mods en paralelo, agrupa ítems y objetos, detecta conflictos, guarda la caché, instala y edita archivos con copia y deshacer, y lee Tray |
 | `crates/cli` | `s4mod`, para probar todo desde la terminal |
-| `crates/app` | La app de escritorio (Tauri 2) y el visor 3D; la interfaz es `ui/index.html` |
+| `crates/app` | La app de escritorio (Tauri 2): comandos IPC (`commands/`), protocolos custom (`protocols.rs`), estado (`state.rs`), integración Win32 (`win32.rs`) y visor 3D (`viewer.rs`) |
+| `ui/` | Interfaz WebView2 vanilla (`index.html`, `styles/` con tokens OKLCH y `js/` en ES Modules nativos, sin bundler ni Node) |
 
 ## Licencia
 

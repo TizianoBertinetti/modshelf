@@ -154,7 +154,8 @@ impl GameIndex {
 }
 
 /// Paquetes del juego abiertos, con sus mallas y texturas por clave.
-static OPEN_GAME: Mutex<Vec<(usize, Package, HashMap<ResourceKey, IndexEntry>)>> = Mutex::new(Vec::new());
+type OpenGamePkg = (usize, Package, HashMap<ResourceKey, IndexEntry>);
+static OPEN_GAME: Mutex<Vec<OpenGamePkg>> = Mutex::new(Vec::new());
 
 fn is_asset(t: u32) -> bool {
     t == dbpf::GEOM_TYPE || t == dbpf::RLE2_TYPE || t == dbpf::IMG_TYPE || t == CASP_TYPE || t == dbpf::TONE_TYPE || t == dbpf::LRLE_TYPE || t == dbpf::RIG_TYPE || t == dbpf::SMOD_TYPE || t == dbpf::BOND_TYPE || t == dbpf::DMAP_TYPE || t == dbpf::MODL_TYPE || t == dbpf::MLOD_TYPE
@@ -278,7 +279,8 @@ fn find(opened: &mut Vec<Opened>, all: &[PathBuf], key: &ResourceKey) -> Option<
     None
 }
 
-static CACHE: Mutex<Option<HashMap<String, Result<Vec<dbpf::Mesh>, String>>>> = Mutex::new(None);
+type MeshCache = HashMap<String, Result<Vec<dbpf::Mesh>, String>>;
+static CACHE: Mutex<Option<MeshCache>> = Mutex::new(None);
 
 /// Mallas de una pieza del cuerpo base (`set`: yf, ym o cu; `slot`: head, top, bottom o shoes).
 /// La primera vez se buscan en el juego; después salen de memoria.

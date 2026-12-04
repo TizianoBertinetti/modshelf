@@ -206,9 +206,9 @@ fn indices(ibuf: &[u8]) -> Option<Vec<u32>> {
     let flags = u32_at(ibuf, 8)?;
     let body = ibuf.get(16..)?;
     let mut v: Vec<u32> = if flags & 2 != 0 {
-        body.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+        body.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
     } else {
-        body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32).collect()
+        body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as u32).collect()
     };
     if flags & 1 != 0 {
         let mut cur: u32 = 0;
@@ -487,7 +487,7 @@ mod states_survey {
         let names = "default normal clean dirty burnt burned broken fixed on off lit unlit lightson lightsoff open closed opened wet dry frozen new used empty full glow glowing night day snow snowy rain spring summer fall autumn winter christmas holiday active inactive powered unpowered damaged repaired rusty stained moldy spoiled fresh ruined destroyed puddle dust dusty grimy filthy messy neat tidy sparkle sparkly on_state off_state lighton lightoff burning fire smoke smoking cooking cooked raw rotten base upgrade upgraded mirrored hidden visible shadow ghost lit_on lit_off nightlight daylight fireon fireoff";
         let known: std::collections::HashMap<u32, &str> = names.split(' ').map(|n| (super::fnv32(n), n)).collect();
         let mut v: Vec<_> = counts.into_iter().collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.sort_by_key(|a| std::cmp::Reverse(a.1));
         eprintln!("{models} conjuntos de materiales");
         for (s, n) in v.iter().take(40) {
             eprintln!("{s:08X} {n:6} {}", known.get(s).copied().unwrap_or("?"));

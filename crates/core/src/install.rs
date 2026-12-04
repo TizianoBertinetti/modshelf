@@ -72,13 +72,66 @@ fn other(msg: impl Into<String>) -> EditError {
     EditError::Io(std::io::Error::other(msg.into()))
 }
 
-/// Ruta segura dentro de `base`: sin `..`, sin raíz ni unidad.
+/// Nombres de dispositivos reservados de Windows (insensible a mayúsculas y extensión).
+pub fn is_reserved_windows_name(name: &str) -> bool {
+    let stem = name.trim_end_matches([' ', '.']).split('.').next().unwrap_or("").trim_end_matches(' ');
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Comprueba que un nombre de archivo o carpeta individual sea seguro en Windows.
+pub fn is_safe_file_name(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.ends_with(['.', ' ']) {
+        return false;
+    }
+    if name.chars().any(|c| r#"<>:"/\|?*"#.contains(c) || c.is_control()) {
+        return false;
+    }
+    !is_reserved_windows_name(name)
+}
+
+/// Comprueba que una ruta relativa (separada por `/` o `\`) sea segura dentro de una raíz.
+pub fn is_safe_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.starts_with(['/', '\\']) || rel.ends_with(['/', '\\']) || rel.contains(':') {
+        return false;
+    }
+    rel.split(['/', '\\']).all(is_safe_file_name)
+}
+
+/// Ruta segura dentro de `base`: sin `..`, sin raíz, sin unidad ni nombres reservados.
 fn safe_join(base: &Path, inner: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
     let mut any = false;
     for c in Path::new(&inner.replace('\\', "/")).components() {
         match c {
             Component::Normal(p) => {
+                let seg = p.to_str()?;
+                if !is_safe_file_name(seg) {
+                    return None;
+                }
                 out.push(p);
                 any = true;
             }
@@ -95,13 +148,16 @@ fn unzip(archive: &Path, dest: &Path) -> EditResult<()> {
     let mut total = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| other(format!("zip inválido: {e}")))?;
+        if entry.is_symlink() {
+            return Err(other(format!("el comprimido contiene un enlace no permitido: {}", entry.name())));
+        }
         if entry.is_dir() {
             continue;
         }
         let Some(out) = safe_join(dest, entry.name()) else {
             return Err(other(format!("el comprimido tiene una ruta no permitida: {}", entry.name())));
         };
-        total += entry.size();
+        total = total.checked_add(entry.size()).ok_or_else(|| other("el comprimido ocupa demasiado al descomprimirlo"))?;
         if total > MAX_UNPACKED {
             return Err(other("el comprimido ocupa demasiado al descomprimirlo"));
         }
@@ -115,13 +171,14 @@ fn unzip(archive: &Path, dest: &Path) -> EditResult<()> {
 }
 
 fn run_tool(exe: &Path, archive: &Path, dest: &Path) -> EditResult<()> {
+    let abs_archive = if archive.is_relative() { std::env::current_dir()?.join(archive) } else { archive.to_path_buf() };
     let name = exe.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let mut cmd = std::process::Command::new(exe);
     if name == "7z.exe" {
-        cmd.arg("x").arg("-y").arg(format!("-o{}", dest.display())).arg(archive);
+        cmd.arg("x").arg("-y").arg(format!("-o{}", dest.display())).arg("--").arg(&abs_archive);
     } else {
-        // UnRAR / WinRAR: x, sin preguntar, sin ventana; la carpeta destino termina en barra.
-        cmd.args(["x", "-y", "-ibck", "-inul"]).arg(archive).arg(format!("{}\\", dest.display()));
+        // UnRAR / WinRAR: x, sin preguntar, sin ventana; `--` corta opciones; destino termina en barra.
+        cmd.args(["x", "-y", "-ibck", "-inul", "--"]).arg(&abs_archive).arg(format!("{}\\", dest.display()));
     }
     #[cfg(windows)]
     {
@@ -140,7 +197,13 @@ fn walk(root: &Path, dir: &Path, source: usize, out: &mut Vec<Staged>) -> std::i
     children.sort_by_key(|e| e.file_name());
     for c in children {
         let path = c.path();
-        let meta = c.metadata()?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("enlace simbólico no permitido: {}", path.display()),
+            ));
+        }
         if meta.is_dir() {
             walk(root, &path, source, out)?;
         } else {
@@ -177,7 +240,12 @@ pub fn stage(inputs: &[PathBuf], staging: &Path, tools: &Tools) -> EditResult<Ve
             let canon = dest.canonicalize()?;
             let mut found = Vec::new();
             walk(&dest, &dest, i, &mut found)?;
+            let mut total = 0u64;
             for f in &found {
+                total = total.checked_add(f.size).ok_or_else(|| other("el comprimido ocupa demasiado al descomprimirlo"))?;
+                if total > MAX_UNPACKED {
+                    return Err(other("el comprimido ocupa demasiado al descomprimirlo"));
+                }
                 if !f.path.canonicalize()?.starts_with(&canon) {
                     return Err(other("el comprimido tiene una ruta no permitida"));
                 }
@@ -236,10 +304,10 @@ pub fn depth(folder: &str) -> usize {
 /// Copia cada archivo a su destino. Si algo falla, se deshace lo hecho.
 pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditResult<InstallOutcome> {
     for it in items {
-        if it.name.contains(['\\', '/', ':']) || it.name.is_empty() {
+        if !is_safe_file_name(&it.name) {
             return Err(other(format!("nombre no permitido: {}", it.name)));
         }
-        if safe_join(mods, &it.folder).is_none() && !it.folder.trim_matches(['\\', '/']).is_empty() {
+        if !it.folder.is_empty() && (!is_safe_rel_path(&it.folder) || safe_join(mods, &it.folder).is_none()) {
             return Err(other(format!("carpeta no permitida: {}", it.folder)));
         }
         if FileKind::of(&it.name) == FileKind::Script && depth(&it.folder) > crate::SCRIPT_MAX_DEPTH {
@@ -397,5 +465,26 @@ mod tests {
         let items = vec![InstallItem { from: d.join("m.ts4script"), folder: "A\\B".into(), name: "m.ts4script".into(), on_existing: OnExisting::Skip }];
         assert!(install(&mods, &items, &d.join("bk")).is_err());
         assert!(!mods.join("A").exists());
+    }
+
+    #[test]
+    fn reserved_windows_names_are_rejected() {
+        for bad in ["CON.package", "nul", "AUX.ts4script", "com1.package", "LPT9", "con .package"] {
+            assert!(is_reserved_windows_name(bad), "should reject {bad}");
+            assert!(!is_safe_file_name(bad), "should reject {bad}");
+        }
+        assert!(is_safe_file_name("Pelo_Largo (2).package"));
+        assert!(!is_safe_file_name("malo."));
+        assert!(!is_safe_file_name("malo "));
+    }
+
+    #[test]
+    fn traversal_and_bad_rel_paths_are_rejected() {
+        for bad in ["../x.package", "a/../../b.package", r"C:\x.package", "a:b.package", "a//b.package", "/abs.package", "CON\\x.package"] {
+            assert!(!is_safe_rel_path(bad), "should reject {bad}");
+        }
+        assert!(is_safe_rel_path(r"10a Personal CAS\1 Female Clothing\Mod.package"));
+        assert!(safe_join(Path::new("C:\\Mods"), "CON.package").is_none());
+        assert!(safe_join(Path::new("C:\\Mods"), "a\\..\\b.package").is_none());
     }
 }
