@@ -53,7 +53,7 @@ impl Out {
         if self.px.len() + n > self.cap {
             return Err(TextureError::Unsupported("LRLE: más píxeles que la imagen".into()));
         }
-        self.px.extend(std::iter::repeat(c).take(n));
+        self.px.extend(std::iter::repeat_n(c, n));
         Ok(())
     }
 }
@@ -84,7 +84,7 @@ pub fn decode_lrle(d: &[u8]) -> Result<Image, TextureError> {
     if v2 {
         let n = rd32(start)? as usize;
         let p = d.get(start + 4..start + 4 + n * 4).ok_or(TextureError::Truncated)?;
-        palette = p.chunks_exact(4).map(color).collect();
+        palette = p.as_chunks::<4>().0.iter().map(|s| color(s)).collect();
         start += 4 + n * 4;
     }
     let end = if mips > 1 { start + offsets[1] } else { d.len() };
@@ -204,7 +204,7 @@ fn bytes_rle(r: &mut Reader, len: usize) -> Result<Vec<u8>, TextureError> {
                 n += (r.byte()? as usize) << 5;
             }
             let value = if b & 2 == 2 { r.byte()? } else { 0 };
-            v.extend(std::iter::repeat(value).take(n));
+            v.extend(std::iter::repeat_n(value, n));
         }
     }
     v.truncate(len);

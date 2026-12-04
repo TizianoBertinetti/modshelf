@@ -438,7 +438,7 @@ fn scan(mods: &Path, cache: Option<&Path>, workers: Option<usize>) -> dbpf::Resu
     let last = std::sync::atomic::AtomicUsize::new(0);
     let lib = s4core::scan_with(mods, cache, workers.unwrap_or_else(s4core::default_workers), &|done, total| {
         // Un aviso cada 10%.
-        let step = (done * 10 / total.max(1)) as usize;
+        let step = done * 10 / total.max(1);
         if last.fetch_max(step, std::sync::atomic::Ordering::Relaxed) < step {
             eprint!("\r  {done}/{total}");
         }

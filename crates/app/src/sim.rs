@@ -264,12 +264,12 @@ fn over(dst: &mut Image, src: &Image) {
         return;
     }
     let (mut sum, mut n) = (0f32, 0f32);
-    for s in src.rgba.chunks_exact(4).filter(|s| s[3] > 200 && gray(s)) {
+    for s in src.rgba.as_chunks::<4>().0.iter().filter(|s| s[3] > 200 && gray(*s)) {
         sum += lum(s);
         n += 1.0;
     }
     let mid = if n > 0.0 { (sum / n).max(1.0) } else { 128.0 };
-    for (d, s) in dst.rgba.chunks_exact_mut(4).zip(src.rgba.chunks_exact(4)) {
+    for (d, s) in dst.rgba.as_chunks_mut::<4>().0.iter_mut().zip(src.rgba.as_chunks::<4>().0.iter()) {
         let a = s[3] as f32 / 255.0;
         if a == 0.0 {
             continue;
@@ -343,7 +343,7 @@ pub fn skin_atlas(r: &mut Resolver, parts: &[(u32, u64)], tone: u64) -> Result<I
     // se mezcla sobre el tono en modo superposición, como en el juego. Donde no cubre (el
     // cuerpo, si la piel viene en otras partes) se usa el gris promedio de la cara.
     let mid = average(&detail, 150, 330, 360, 470).map(|c| (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 255.0).unwrap_or(0.8);
-    for (i, (d, s)) in atlas.rgba.chunks_exact_mut(4).zip(detail.rgba.chunks_exact(4)).enumerate() {
+    for (i, (d, s)) in atlas.rgba.as_chunks_mut::<4>().0.iter_mut().zip(detail.rgba.as_chunks::<4>().0.iter()).enumerate() {
         let (x, y) = (i as u32 % W, i as u32 / W);
         // El ojo y los dientes conservan su color.
         let keep = (x < 56 && (250..312).contains(&y)) || (x > 470 && (250..336).contains(&y));

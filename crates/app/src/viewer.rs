@@ -12,18 +12,14 @@ use dbpf::{IndexEntry, Package, ResourceKey};
 use s4core::Item;
 use tauri::http::{Request, Response};
 
-fn reply(status: u16, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+fn reply_with_origin(status: u16, mime: &str, body: Vec<u8>, origin: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header("Content-Type", mime)
-        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Allow-Origin", origin)
         .header("Cache-Control", "no-store")
         .body(body)
         .unwrap()
-}
-
-fn fail(msg: &str) -> Response<Vec<u8>> {
-    reply(404, "text/plain; charset=utf-8", msg.as_bytes().to_vec())
 }
 
 struct Opened {
@@ -86,7 +82,7 @@ fn objd_model(d: &[u8]) -> Option<ResourceKey> {
     (0..count.min(256)).find_map(|i| {
         let at = u(table + 2 + i * 8 + 4)? as usize;
         let words = u(at)? as usize;
-        if words == 0 || words % 4 != 0 || words > 64 {
+        if words == 0 || !words.is_multiple_of(4) || words > 64 {
             return None;
         }
         (0..words / 4).find_map(|k| {
@@ -197,6 +193,9 @@ fn object_model(o: &mut Opened, objd: &ResourceKey, other: Other, state: u32) ->
 /// `lookup(p)`: ruta del archivo `p` de la biblioteca y sus ítems.
 /// `other(k)`: un recurso de otro archivo de Mods.
 pub fn handle(lookup: impl Fn(usize) -> Option<(PathBuf, Vec<Item>)>, other: Other, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let origin = crate::cors_origin(req);
+    let reply = |status: u16, mime: &str, body: Vec<u8>| reply_with_origin(status, mime, body, origin);
+    let fail = |msg: &str| reply(404, "text/plain; charset=utf-8", msg.as_bytes().to_vec());
     let mut parts: Vec<&str> = req.uri().path().trim_matches('/').split('/').collect();
     // `/pose/<au|cu|pu>/<forma>/...`: mallas de un Sim con su forma de cara y cuerpo
     // (la que guardó `sim_outfit`, o `-`) y los brazos bajos.

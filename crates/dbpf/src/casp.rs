@@ -121,7 +121,7 @@ impl<'a> Reader<'a> {
         if len % 2 != 0 {
             return Err(CaspError::BadName);
         }
-        let units: Vec<u16> = self.take(len)?.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = self.take(len)?.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         String::from_utf16(&units).map_err(|_| CaspError::BadName)
     }
 }
@@ -310,7 +310,7 @@ pub fn body_type_name(body_type: i32) -> &'static str {
         15 => "Guantes",
         16..=17 => "Pulseras",
         18..=19 => "Anillos",
-        20 | 21 | 22 => "Rostro",
+        20..=22 => "Rostro",
         23 => "Cejas",
         24 => "Ojos",
         25 => "Lápiz labial",

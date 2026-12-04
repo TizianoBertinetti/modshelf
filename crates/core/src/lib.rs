@@ -20,6 +20,7 @@ use dbpf::ResourceKey;
 use serde::{Deserialize, Serialize};
 
 pub use index::{index_package, index_quick, index_with_resources, Item, ItemKind, PackageIndex, Swatch};
+pub use install::{is_reserved_windows_name, is_safe_file_name, is_safe_rel_path};
 
 /// Profundidad máxima (en carpetas, contando desde `Mods`) a la que el juego carga scripts.
 pub const SCRIPT_MAX_DEPTH: usize = 1;

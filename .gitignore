@@ -5,5 +5,7 @@
 # Prototipos, capturas con CC de terceros y notas de diseño: no van al repo
 /design/
 
-# Configuración local de Claude Code
+# Configuración local de agentes y skills
 /.claude/
+/.agents/
+/skills-lock.json
