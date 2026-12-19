@@ -6,7 +6,8 @@ import {
   applyGuards, toast, buildFromLibrary, hooks,
 } from "./state.js";
 import { openRemove, openWizard, openMove, openExtract, PD, pdStart } from "./ops.js";
-import { open3D, open3DObject } from "./viewer3d.js";
+import { open3D, open3DObject, openCompare } from "./viewer3d.js";
+import { confirmDisable } from "./mods.js";
 
 /* ------------------------------ Vista por tipo (como el CAS del juego) ------------------------------ */
 const CAT_ORDER = Object.keys(CAT_KIND);
@@ -497,7 +498,9 @@ export function renderInsp() {
   const sel = [...S.sel].map(id => D.items.get(id)).filter(Boolean);
   if (sel.length > 1) {
     const sz = sel.reduce((a, b) => a + b.size, 0);
-    el.innerHTML = `<div class="insp-h">${plural(sel.length, "ítem seleccionado", "ítems seleccionados")}</div><div class="insp-b"><div class="mosaic">${sel.slice(0, 9).map(i => `<div>${itemThumb(i)}</div>`).join("")}</div><dl class="dl"><dt>Tamaño total</dt><dd>${fmt(sz)}</dd><dt>Recursos</dt><dd>${sel.reduce((a, b) => a + b.res, 0)}</dd><dt>Creadores</dt><dd>${new Set(sel.map(i => i.creator)).size}</dd></dl>${byCat ? '<p class="muted" style="font-size:.92rem">Para mover o quitar varias a la vez, abrí su archivo desde la vista Por carpeta.</p>' : `<div class="stack-v"><button class="btn" data-write data-real data-act="move">Mover a otro merge…</button><button class="btn" data-write data-real data-act="extract">Extraer como .package suelto</button><button class="btn danger" data-write data-real data-act="remove">Quitar del merge</button></div>`}</div>`;
+    const canCmp = TAURI && sel.length === 2 && sel.every(i => i.cat !== "Objetos");
+    el.innerHTML = `<div class="insp-h">${plural(sel.length, "ítem seleccionado", "ítems seleccionados")}</div><div class="insp-b">${canCmp ? '<button class="btn primary cmp-btn" id="cmp3d">Comparar en 3D</button>' : ""}<div class="mosaic">${sel.slice(0, 9).map(i => `<div>${itemThumb(i)}</div>`).join("")}</div><dl class="dl"><dt>Tamaño total</dt><dd>${fmt(sz)}</dd><dt>Recursos</dt><dd>${sel.reduce((a, b) => a + b.res, 0)}</dd><dt>Creadores</dt><dd>${new Set(sel.map(i => i.creator)).size}</dd></dl>${byCat ? '<p class="muted" style="font-size:.92rem">Para mover o quitar varias a la vez, abrí su archivo desde la vista Por carpeta.</p>' : `<div class="stack-v"><button class="btn" data-write data-real data-act="move">Mover a otro merge…</button><button class="btn" data-write data-real data-act="extract">Extraer como .package suelto</button><button class="btn danger" data-write data-real data-act="remove">Quitar del merge</button></div>`}</div>`;
+    if ($("#cmp3d")) $("#cmp3d").onclick = () => openCompare(sel[0], sel[1]);
     wireInspActs(el); applyGuards(el); return;
   }
   const it = D.items.get(S.active) && (byCat || D.items.get(S.active).merge === S.loc.id) ? D.items.get(S.active) : null;
@@ -518,7 +521,7 @@ export function renderInsp() {
    <dl class="dl"><dt class="adv">Nombre interno</dt><dd class="mono adv" style="font-size:.85rem;word-break:break-all;text-align:right;white-space:normal" title="${esc(it.name)}">${esc(it.name)}</dd><dt>Categoría</dt><dd>${esc(it.cat)}</dd><dt>Edad / género</dt><dd>${it.ages.length ? `${it.ages[0]} a ${it.ages.at(-1)}` : "—"} · ${it.gender}</dd><dt>Archivo modificado</dt><dd>${it.date}</dd><dt>Archivo</dt><dd class="mono" style="font-size:.85rem" title="${esc(D.merges.get(it.merge).name)}">${esc(midTrim(D.merges.get(it.merge).name, 26))}</dd></dl>
    <div class="muted adv" style="font-size:.88rem;margin-bottom:5px">Recursos DBPF (${it.res})</div>
    <div class="res adv">${types.map(([t, d, n]) => `<div><b>${t}</b><span>${n > 1 ? `${n} × ` : ""}${d}</span></div>`).join("")}<div><b>Total</b><span>${it.res} recursos${it.shared ? `, ${it.shared} compartidos con otros ítems` : ""}</span></div><div><b>TGI</b><span title="${esc(it.tgi)}">${esc(it.tgi)}</span></div></div>
-   <div class="stack-v">${TAURI ? `<button class="btn primary" id="open3d">Ver en 3D</button>` : ""}<button class="btn adv" id="copyName">Copiar nombre interno</button>${byCat ? '<button class="btn" id="openFile">Ver en su archivo</button>' : '<button class="btn" data-write data-real data-act="move">Mover a otro merge…</button><button class="btn" data-write data-real data-act="extract">Extraer como .package suelto</button><button class="btn danger" data-write data-real data-act="remove">Quitar del merge</button>'}</div></div>`;
+   <div class="stack-v">${TAURI ? `<button class="btn primary" id="open3d">Ver en 3D</button>` : ""}<button class="btn adv" id="copyName">Copiar nombre interno</button><button class="btn" id="offFile" data-write data-real title="El juego deja de cargar el archivo; no se borra">Desactivar su archivo</button>${byCat ? '<button class="btn" id="openFile">Ver en su archivo</button>' : '<button class="btn" data-write data-real data-act="move">Mover a otro merge…</button><button class="btn" data-write data-real data-act="extract">Extraer como .package suelto</button><button class="btn danger" data-write data-real data-act="remove">Quitar del merge</button>'}</div></div>`;
   $("#iPrev").onclick = () => stepActive(-1);
   $("#iNext").onclick = () => stepActive(1);
   $$("[data-sw]", el).forEach(b => b.onclick = () => {
@@ -530,6 +533,7 @@ export function renderInsp() {
   if (cf) $("#goConf").onclick = () => { S.conf = cf.id; hooks.go?.("conflicts"); };
   if ($("#goTray")) $("#goTray").onclick = () => { TS.open = TRUSE.get(it.id)[0]; hooks.go?.("tray"); };
   if ($("#open3d")) $("#open3d").onclick = () => it.cat === "Objetos" ? open3DObject(it) : open3D(it);
+  $("#offFile").onclick = () => { const m = D.merges.get(it.merge); if (m) confirmDisable(m.rel, m.items.length); };
   $("#copyName").onclick = () => { navigator.clipboard?.writeText(it.name).then(() => toast("Nombre interno copiado"), () => toast("No se pudo copiar")); };
   wireInspActs(el); applyGuards(el);
 }

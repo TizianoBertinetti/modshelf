@@ -4,6 +4,7 @@ import {
   fmt, esc, plural, fileCount, modsTotal, applyAppearance, saveAppearance,
   toast, undo, reveal, applyGuards, hooks, pushUndo, blocked, changed,
 } from "./state.js";
+import { openDisabled, openProfiles, openDuplicates } from "./mods.js";
 import { appearanceHTML, wireSettingsAppearance, settingsThumbsHTML, wireSettingsThumbs, SET, clearCache, openModal, closeModal } from "./modals.js";
 
 const START_VIEWS = [["home", "Inicio"], ["explorer", "Biblioteca"], ["conflicts", "Revisar"], ["tray", "Sims y lotes"], ["catalog", "Descargas"]];
@@ -50,6 +51,12 @@ export function renderToolsPage() {
       desc: "Pone los archivos sueltos de Mods en una carpeta por tipo (Ropa, Pelo, Construir y comprar, Mods de juego). Tus carpetas se respetan, y ves el antes y el después antes de mover nada." })}
     ${toolCard({ id: "tReview", icon: "review", title: "Prendas y archivos repetidos", btn: "Revisar",
       desc: `${D.conflicts.length ? `Hay <b>${D.conflicts.length.toLocaleString("es")}</b> grupos para revisar. ` : "No hay nada repetido. "}Quedarte con una sola copia libera espacio y evita sorpresas en el juego.` })}
+    ${toolCard({ id: "tOff", icon: "off", title: "Mods desactivados", btn: "Ver desactivados…",
+      desc: "Lo que desactivaste no se borra: el juego no lo carga hasta que lo vuelvas a activar desde acá." })}
+    ${toolCard({ id: "tProf", icon: "prof", title: "Perfiles", btn: "Perfiles…",
+      desc: "Guardá qué mods tenés activos y cambiá entre combinaciones, por ejemplo una partida sin mods de juego." })}
+    ${toolCard({ id: "tDup", icon: "dup", title: "Archivos duplicados exactos", write: true, btn: "Buscar copias…",
+      desc: "Encuentra archivos idénticos byte a byte (el mismo mod bajado dos veces) y saca las copias de más, con deshacer." })}
     ${toolCard({ id: "tCache", icon: "cache", title: "Borrar la caché de miniaturas del juego", write: true, adv: true, btn: "Borrar caché",
       desc: `Borra <span class="mono">localthumbcache.package</span> (${fmt(S.cacheSize || 0)}) para que el juego rehaga las miniaturas después de cambiar mods.` })}
     ${toolCard({ id: "tRescan", icon: "rescan", title: "Volver a leer la carpeta Mods", adv: true, btn: "Volver a leer",
@@ -58,6 +65,9 @@ export function renderToolsPage() {
   $("#tMerge").onclick = () => hooks.openWizard?.();
   $("#tInstall").onclick = () => hooks.go?.("install");
   $("#tOrder").onclick = () => openOrganize();
+  $("#tOff").onclick = openDisabled;
+  $("#tProf").onclick = openProfiles;
+  $("#tDup").onclick = openDuplicates;
   $("#tReview").onclick = () => hooks.go?.("conflicts");
   $("#tCache").onclick = clearCache;
   $("#tRescan").onclick = () => hooks.boot?.(true);
@@ -229,7 +239,7 @@ function orgHTML() {
     <label class="org-opt"><input type="checkbox" id="orgDirs" ${ORG.folders ? "checked" : ""}>Reordenar también lo que ya está en carpetas <span class="muted">(deshace tu orden actual)</span></label>
     <div class="org-sample adv">${p.moves.slice(0, 200).map(m => `<div class="mono" title="${esc(m.from)} → ${esc(m.to)}">${esc(m.from)} → ${esc(m.to)}</div>`).join("")}${p.moves.length > 200 ? `<div class="muted">y ${p.moves.length - 200} más…</div>` : ""}</div>
     <p class="org-note">${kept.length ? esc(kept.join(". ")) + ". " : ""}Las carpetas que queden vacías se borran. Podés deshacerlo desde el Historial.</p>
-  </div><div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="orgGo" data-write data-real ${ORG.busy ? "disabled" : ""}>${ORG.busy ? "Ordenando…" : `Ordenar ${plural(p.moves.length, "archivo", "archivos")}`}</button></div>`;
+  </div><div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="orgGo" data-write data-real data-off="${ORG.busy ? 1 : 0}">${ORG.busy ? "Ordenando…" : `Ordenar ${plural(p.moves.length, "archivo", "archivos")}`}</button></div>`;
 }
 function orgShow() {
   openModal(orgHTML(), { wide: true, kind: "org", keep: true });

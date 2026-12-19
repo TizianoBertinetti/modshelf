@@ -264,6 +264,12 @@ void main(){
     setSpin(on) { st.spin = on; req(); },
     onDraw(f) { st.listeners.push(f); },
     angle: () => st.yaw,
+    /** Cámara actual y fijarla sin animación (para comparar dos visores a la vez). */
+    getCam: () => ({ yaw: st.yaw, pitch: st.pitch, dist: st.dist, center: st.center.slice() }),
+    setCam(c) {
+      if (st.yaw === c.yaw && st.pitch === c.pitch && st.dist === c.dist && st.center.every((x, i) => x === c.center[i])) return;
+      st.anim = null; st.yaw = c.yaw; st.pitch = c.pitch; st.dist = c.dist; st.center = c.center.slice(); req();
+    },
     /** PNG del cuadro actual con fondo transparente. */
     snapshot() { return new Promise(ok => { draw(); canvas.toBlob(ok, "image/png"); }); },
     dispose() { st.listeners = []; st.spin = false; st.anim = null; st.meshes = []; const l = gl.getExtension("WEBGL_lose_context"); if (l) l.loseContext(); },
@@ -388,6 +394,7 @@ let V3 = null;
 function openShell(o) {
   openModal(shellHTML(o), { kind: "v3x" });
   const msg = t => { const el = $("#v3msg"); if (el) { el.textContent = t || ""; el.style.display = t ? "grid" : "none"; } };
+  CMP.forEach(x => x.dispose()); CMP = [];
   V3?.dispose(); V3 = makeViewer($("#v3c"));
   if (!V3) { msg("Esta computadora no puede mostrar 3D (WebGL 2 no está disponible)."); return { msg, v: null }; }
   const v = V3, wrap = $("#v3wrap");
@@ -455,6 +462,11 @@ export async function open3D(it) {
      <div class="vx-gender" id="vxGender" hidden><span class="muted">Cuerpo</span><div class="seg-group" role="group" aria-label="Cuerpo"><button data-vset="yf" aria-pressed="true">Mujer</button><button data-vset="ym" aria-pressed="false">Hombre</button></div></div>
      <div class="vx-skins" role="group" aria-label="Tono de piel"><span class="muted">Tono de piel</span><div>${SKINS.map((s, i) => `<button data-vskin="${i}" aria-pressed="${i === VP.skin}" title="${s.label}" aria-label="Piel ${s.label}" style="background:rgb(${s.c.map(x => Math.round(x * 255)).join(",")})"></button>`).join("")}</div></div>
    </section>
+   <section class="vx-sec" id="vxPoseSec"><h3>Pose</h3>
+     <div class="seg-group" role="group" aria-label="Pose" id="vxPose"><button data-vpose="ref" aria-pressed="${VP.pose !== "relax"}">Brazos abiertos</button><button data-vpose="relax" aria-pressed="${VP.pose === "relax"}">Relajada</button></div>
+     <p class="vx-note">«Relajada» baja los brazos, como cuando el Sim está parado en el juego.</p>
+   </section>
+   <section class="vx-sec" id="vxTry"><h3>Probador</h3><p class="vx-note">Combiná esta prenda con otras de tu biblioteca.</p><div class="vx-try" id="vxTryRows"></div></section>
    <section class="vx-sec adv" id="vxMesh"><h3>Malla y texturas</h3>
      <div class="vx-row"><span class="muted">Nivel de detalle</span><div class="seg-group" role="group" aria-label="Nivel de detalle" id="vxLod"><button aria-pressed="true" data-vlod="0">LOD 0</button></div></div>
      <div class="vx-row"><span class="muted">Canal</span><div class="seg-group" role="group" aria-label="Canal de textura"><button data-vch="tex" aria-pressed="true">Color</button><button data-vch="ntex" aria-pressed="false" disabled>Relieve</button><button data-vch="stex" aria-pressed="false" disabled>Brillo</button></div></div>
@@ -466,15 +478,18 @@ export async function open3D(it) {
   let sw = [], info = {};
   try { info = await c3get(`/swatches/${it.p}/${key}`, "json"); sw = info.swatches; } catch { sw = [{ key }]; }
   const ag = info.ageGender || 0, adult = !!(ag & 0x78), both = (ag & 0x1000) && (ag & 0x2000);
-  let set = adult ? (ag & 0x1000 && !(ag & 0x2000) ? "ym" : "yf") : ag & 0x04 ? "cu" : ag & 0x02 ? "pu" : ag & 0x80 ? "iu" : null;
-  const skip = { 3: ["head"], 5: ["top", "bottom"], 6: ["top"], 7: ["bottom"], 8: ["shoes"] }[info.bodyType] || [];
+  let set = setOfAg(ag);
+  const tryOn = {};
+  const skipOf = () => [...new Set([info.bodyType, ...Object.keys(tryOn).map(Number)].flatMap(bt => SKIP[bt] || []))];
+  const pre = () => VP.pose === "relax" && set ? `/pose/${RIG_OF[set]}/-` : "";
   const onSkin = [5, 6, 7, 8].includes(info.bodyType);
   const showBody = $("#vxShowBody");
   v.setSkinColor(SKINS[VP.skin]?.c || SKINS[2].c);
   const loadBase = () => {
     v.setZones(zoneSet(set));
     if (!set) { showBody.disabled = true; showBody.parentElement.title = "No hay cuerpo base para esta edad"; return; }
-    Promise.all(["head", "top", "bottom", "shoes"].filter(s => !skip.includes(s)).map(s => c3get(`/base/${set}/${s}`).then(parseMeshes).catch(() => []))).then(parts => {
+    const skip = skipOf();
+    Promise.all(["head", "top", "bottom", "shoes"].filter(s => !skip.includes(s)).map(s => c3get(`${pre()}/base/${set}/${s}`).then(parseMeshes).catch(() => []))).then(parts => {
       const list = parts.flat(); if (V3 !== v) return;
       if (!list.length) { showBody.disabled = true; showBody.parentElement.title = "No se encontró el juego instalado"; return; }
       v.setBase(list);
@@ -502,9 +517,9 @@ export async function open3D(it) {
     $("#vxSwName").textContent = nm;
     msg(first ? "Cargando la malla…" : "");
     try {
-      const ck = `${k}|${lod}`;
+      const ck = `${k}|${lod}|${pre()}`;
       let ms = meshCache.get(ck);
-      if (!ms) { ms = parseMeshes(await c3get(`/mesh/${it.p}/${k}${lod ? "/" + lod.toString(16) : ""}`)); meshCache.set(ck, ms); }
+      if (!ms) { ms = parseMeshes(await c3get(`${pre()}/mesh/${it.p}/${k}${lod ? "/" + lod.toString(16) : ""}`)); meshCache.set(ck, ms); }
       if (my !== token || V3 !== v) return;
       const s = v.setMeshes(ms, onSkin, !first); first = false; msg("");
       const img = await loadTex(k, my);
@@ -517,6 +532,40 @@ export async function open3D(it) {
   $$("#vxSw button").forEach((b, i) => b.onclick = () => show(i));
   $$("[data-vprev],[data-vnext]").forEach(b => { b.disabled = one; b.onclick = () => show((cur + (b.hasAttribute("data-vnext") ? 1 : -1) + sw.length) % sw.length); });
   show(Math.max(0, sw.findIndex(s => s.key === key)));
+  // Probador: otras prendas de la biblioteca encima del maniquí.
+  const loadTry = async () => {
+    const my = ++tryTok; v.clearParts();
+    for (const [bt, x] of Object.entries(tryOn)) {
+      try {
+        const k2 = x.tgi.split(":").join("/");
+        const ms = parseMeshes(await c3get(`${pre()}/mesh/${x.p}/${k2}`));
+        const img = await c3image(`/tex/${x.p}/${k2}`).catch(() => null);
+        if (my !== tryTok || V3 !== v) return;
+        v.addPart(ms, img, false, [5, 6, 7, 8].includes(+bt));
+      } catch (e) { toast(`No se pudo cargar ${x.short}: ${e.message}`); }
+    }
+  };
+  let tryTok = 0;
+  const slots = TRY_SLOTS.filter(([bt]) => bt !== info.bodyType && !(info.bodyType === 5 && (bt === 6 || bt === 7)));
+  const ageOk = x => !set || !x.ages || !x.ages.length || x.ages.some(a => AGE_OF_SET[set]?.includes(a));
+  const rows = slots.map(([bt, label, cat]) => {
+    const opts = [...D.items.values()].filter(x => x.cat === cat && x.kind !== "obj" && ageOk(x)).sort((a, b) => a.short.localeCompare(b.short, "es")).slice(0, 400);
+    return opts.length ? `<label><span class="muted">${label}</span><select class="select" data-vtry="${bt}"><option value="">Sin elegir</option>${opts.map(x => `<option value="${esc(x.id)}">${esc(x.short)}</option>`).join("")}</select></label>` : "";
+  }).join("");
+  $("#vxTryRows").innerHTML = rows || '<p class="vx-note">No hay otras prendas en tu biblioteca para combinar con esta edad.</p>';
+  $$("[data-vtry]").forEach(sel => sel.onchange = () => {
+    const bt = +sel.dataset.vtry;
+    if (sel.value) tryOn[bt] = D.items.get(sel.value); else delete tryOn[bt];
+    if (bt === 5) { delete tryOn[6]; delete tryOn[7]; } else if (bt === 6 || bt === 7) delete tryOn[5];
+    $$("[data-vtry]").forEach(o => { if (!tryOn[+o.dataset.vtry]) o.value = ""; });
+    loadBase(); loadTry();
+  });
+  $$("[data-vpose]").forEach(b => b.onclick = () => {
+    VP.pose = b.dataset.vpose; saveVP();
+    $$("[data-vpose]").forEach(x => x.setAttribute("aria-pressed", x === b));
+    loadBase(); show(cur); loadTry();
+  });
+  if (!set) $("#vxPoseSec").hidden = true;
   // Niveles de detalle y canales disponibles (modo avanzado).
   c3get(`/lods/${it.p}/${key}`, "json").then(x => {
     if (V3 !== v) return;
@@ -529,6 +578,48 @@ export async function open3D(it) {
       b.onclick = () => { channel = b.dataset.vch; v.setRaw(channel !== "tex"); $$("[data-vch]").forEach(y => y.setAttribute("aria-pressed", y === b)); loadTex(sw[cur].key, token); };
     });
   }).catch(() => {});
+}
+
+/** Cuerpo base según edad y género de la prenda (`yf`, `ym`, `cu`, `pu`, `iu`). */
+function setOfAg(ag) {
+  const adult = !!(ag & 0x78);
+  return adult ? (ag & 0x1000 && !(ag & 0x2000) ? "ym" : "yf") : ag & 0x04 ? "cu" : ag & 0x02 ? "pu" : ag & 0x80 ? "iu" : null;
+}
+/** Partes del cuerpo base que tapa cada tipo de prenda. */
+const SKIP = { 3: ["head"], 5: ["top", "bottom"], 6: ["top"], 7: ["bottom"], 8: ["shoes"] };
+/** Esqueleto del juego para cada cuerpo base (para la pose relajada). */
+const RIG_OF = { yf: "au", ym: "au", cu: "cu", pu: "pu", iu: "iu" };
+const AGE_OF_SET = { yf: ["Adolescente", "Joven adulto", "Adulto", "Anciano"], ym: ["Adolescente", "Joven adulto", "Adulto", "Anciano"], cu: ["Niño"], pu: ["Niño pequeño"], iu: ["Lactante"] };
+const TRY_SLOTS = [[2, "Pelo", "Pelo"], [5, "Entero", "Cuerpo entero"], [6, "Arriba", "Partes de arriba"], [7, "Abajo", "Partes de abajo"], [8, "Calzado", "Calzado"]];
+
+/* ------------------------------ Comparar dos prendas ------------------------------ */
+let CMP = [];
+async function loadCasInto(v, it, el) {
+  const key = it.tgi.split(":").join("/");
+  let info = {}; try { info = await c3get(`/swatches/${it.p}/${key}`, "json"); } catch {}
+  const set = setOfAg(info.ageGender || 0), skip = SKIP[info.bodyType] || [];
+  v.setSkinColor(SKINS[VP.skin]?.c || SKINS[2].c); v.setZones(zoneSet(set)); v.setScene(VP.scene); v.setFloor(VP.floor !== false);
+  if (set) Promise.all(["head", "top", "bottom", "shoes"].filter(s => !skip.includes(s)).map(s => c3get(`/base/${set}/${s}`).then(parseMeshes).catch(() => []))).then(l => { const list = l.flat(); if (list.length && CMP.includes(v)) v.setBase(list); });
+  const ms = parseMeshes(await c3get(`/mesh/${it.p}/${key}`));
+  const st = v.setMeshes(ms, [5, 6, 7, 8].includes(info.bodyType));
+  try { v.setTexture(await c3image(`/tex/${it.p}/${key}`)); } catch { v.setTexture(null); }
+  el.hidden = true;
+  return st;
+}
+export async function openCompare(a, b) {
+  CMP.forEach(v => v.dispose()); CMP = [];
+  const cell = (it, i) => `<div class="cmp-cell"><div class="cmp-h"><b title="${esc(it.short)}">${esc(it.short)}</b><span class="muted">${esc(it.creator || "")}</span></div><canvas id="cmpC${i}" tabindex="0" aria-label="Vista 3D de ${esc(it.short)}"></canvas><div class="cmp-msg" id="cmpM${i}">Cargando…</div></div>`;
+  openModal(`<div class="modal-h"><h2>Comparar en 3D</h2></div><div class="modal-b">
+    <p class="muted">Girá o acercá cualquiera de las dos: la otra la sigue, así ves las diferencias desde el mismo ángulo.</p>
+    <div class="cmp-grid">${cell(a, 0)}${cell(b, 1)}</div><div class="cmp-foot"><span id="cmpW0"></span><span id="cmpW1"></span></div></div>
+    <div class="modal-f"><div style="display:flex;gap:6px"><button class="btn sm" data-cview="0">Frente</button><button class="btn sm" data-cview="1.5708">Costado</button><button class="btn sm" data-cview="3.1416">Atrás</button></div><button class="btn" data-close>Cerrar</button></div>`, { kind: "cmp" });
+  const vs = [makeViewer($("#cmpC0")), makeViewer($("#cmpC1"))]; CMP = vs;
+  vs[0].onDraw(st => vs[1].setCam(st)); vs[1].onDraw(st => vs[0].setCam(st));
+  $$("[data-cview]").forEach(bt => bt.onclick = () => vs[0].view(+bt.dataset.cview));
+  const f = n => n.toLocaleString("es");
+  const res = await Promise.all([a, b].map((it, i) => loadCasInto(vs[i], it, $("#cmpM" + i)).catch(e => { const m = $("#cmpM" + i); if (m) m.textContent = e.message; return null; })));
+  res.forEach((r, i) => { const el = $("#cmpW" + i); if (el && r) el.textContent = `${f(r.tris)} triángulos · ${f(r.verts)} vértices`; });
+  vs[1].setCam(vs[0].getCam());
 }
 
 /* ------------------------------ Objetos (Construir y comprar) ------------------------------ */

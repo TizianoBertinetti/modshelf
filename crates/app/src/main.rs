@@ -143,6 +143,14 @@ fn main() {
             commands::organize::undo_organize,
             commands::settings::set_mods_dir,
             commands::catalog::game_catalog,
+            commands::mods_state::list_disabled,
+            commands::mods_state::set_mods_enabled,
+            commands::mods_state::list_profiles,
+            commands::mods_state::save_profile,
+            commands::mods_state::delete_profile,
+            commands::mods_state::apply_profile,
+            commands::mods_state::find_exact_duplicates,
+            commands::mods_state::remove_exact_duplicates,
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Modshelf");

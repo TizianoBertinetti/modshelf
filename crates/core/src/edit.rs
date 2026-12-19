@@ -643,6 +643,27 @@ pub fn move_items(
         created: if dest_exists { Vec::new() } else { vec![dest.rel.clone()] },
     })
 }
+// ---------------------------------------------------------------- Sacar archivos enteros
+
+/// Saca archivos enteros de Mods a una carpeta nueva de copias (para arreglos en lote, como
+/// quitar duplicados exactos). Devuelve `(ruta relativa, copia)` para deshacer con
+/// [`undo_change`]. Todo o nada: si uno falla, vuelve atrás los anteriores.
+pub fn backup_files(mods: &Path, rels: &[String], backup_root: &Path) -> EditResult<Vec<(String, PathBuf)>> {
+    let dir = new_backup_dir(backup_root);
+    let mut moved: Vec<(String, PathBuf)> = Vec::new();
+    for rel in rels {
+        let b = rel_in(&dir, rel);
+        if let Err(e) = move_file(&rel_in(mods, rel), &b) {
+            for (r, bk) in moved.iter().rev() {
+                let _ = move_file(bk, &rel_in(mods, r));
+            }
+            return Err(e.into());
+        }
+        moved.push((rel.clone(), b));
+    }
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
