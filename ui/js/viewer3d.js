@@ -22,7 +22,7 @@ function m4look(e, c) {
   const z = norm3([e[0] - c[0], e[1] - c[1], e[2] - c[2]]), x = norm3(cross3([0, 1, 0], z)), y = cross3(z, x);
   return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot3(x, e), -dot3(y, e), -dot3(z, e), 1]);
 }
-function parseMeshes(buf) {
+export function parseMeshes(buf) {
   const dv = new DataView(buf);
   if (new TextDecoder().decode(new Uint8Array(buf, 0, 4)) !== "SVM1") throw new Error("Respuesta inválida");
   let o = 4; const n = dv.getUint32(o, true); o += 4; const out = [];
@@ -65,7 +65,7 @@ const ZONE_FR = {
 };
 const zoneSet = set => set === "cu" ? "child" : set === "pu" || set === "iu" ? "small" : "adult";
 
-function makeViewer(canvas) {
+export function makeViewer(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: false });
   if (!gl) return null;
   const sh = (t, src) => {
@@ -297,12 +297,12 @@ void main(){
   new ResizeObserver(req).observe(canvas);
   return api;
 }
-async function c3get(path, kind) {
+export async function c3get(path, kind) {
   const r = await fetch(C3 + path, { cache: "no-store" });
   if (!r.ok) throw new Error(await r.text());
   return kind === "json" ? r.json() : r.arrayBuffer();
 }
-function c3image(path) {
+export function c3image(path) {
   return new Promise((ok, bad) => {
     const im = new Image(); im.crossOrigin = "anonymous";
     im.onload = () => ok(im);
@@ -310,7 +310,7 @@ function c3image(path) {
     im.src = C3 + path;
   });
 }
-function isTranslucent(img) {
+export function isTranslucent(img) {
   try {
     const c = document.createElement("canvas"), w = c.width = 64, h = c.height = 64, g = c.getContext("2d", { willReadFrequently: true });
     g.drawImage(img, 0, 0, w, h);

@@ -275,7 +275,8 @@ export function thumb(kind, c) {
   return `<svg viewBox="0 0 100 100" aria-hidden="true">${P[kind] || P.top}</svg>`;
 }
 export function itemThumb(i) {
-  if (!i.thumb) return thumb(i.kind, i.colors[0]);
+  // Sin miniatura propia: dibujo genérico mientras autothumb.js renderiza el modelo 3D.
+  if (!i.thumb) return i.tgi ? `<span class="auto-th" data-aid="${i.id}">${thumb(i.kind, i.colors[0])}</span>` : thumb(i.kind, i.colors[0]);
   const u = thumbUrl(`${i.p}/${i.thumb}`);
   return `<img src="${u}" alt="" loading="lazy" decoding="async" class="masked" data-fk="${i.kind}" data-fc="${i.colors[0]}" style="-webkit-mask-image:url('${u}?alpha');mask-image:url('${u}?alpha')">`;
 }
