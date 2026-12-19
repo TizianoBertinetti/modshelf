@@ -1,12 +1,13 @@
 <!DOCTYPE html>
-<html lang="es" data-theme="light" data-accent="shu" data-density="comfortable" data-title-font="century">
+<html lang="es" data-theme="light" data-accent="shu" data-density="comfortable" data-title-font="century" data-ui="simple">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Modshelf — Centro de control de mods para Los Sims 4</title>
+<title>Modshelf — Tus mods de Los Sims 4, en orden</title>
 <link rel="stylesheet" href="styles/tokens.css">
 <link rel="stylesheet" href="styles/base.css">
 <link rel="stylesheet" href="styles/views.css">
+<link rel="stylesheet" href="styles/pages.css">
 <script src="js/theme-init.js"></script>
 </head>
 <body>
@@ -17,42 +18,42 @@
       <svg class="logo-mark" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="52" fill="var(--logo-bg)"/> <rect x="52" y="74" width="34" height="110" rx="5" fill="var(--logo-fg)"/> <rect x="111" y="104" width="34" height="80" rx="5" fill="var(--ac)"/> <rect x="170" y="74" width="34" height="110" rx="5" fill="var(--logo-fg)"/> <path d="M60 74 L128 116 L196 74" fill="none" stroke="var(--logo-fg)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/> <rect x="40" y="184" width="176" height="14" rx="4" fill="var(--logo-fg)"/></svg>
       <div class="brand-text">
         <b class="brand-title">Modshelf</b>
-        <small class="brand-sub">Centro de control de mods</small>
+        <small class="brand-sub">Tus mods, en orden</small>
       </div>
     </div>
     <div class="side-group">
-      <div class="side-label">Panel principal</div>
-      <button class="nav" data-go="home" title="Centro de control (Alt+1)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span class="lbl">Centro de control</span></button>
-      <button class="nav" data-go="explorer" title="Explorador y merges (Alt+2)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l6 3-6 3-6-3z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/></svg><span class="lbl">Explorador y merges</span><span class="count" id="cMerges"></span></button>
-      <button class="nav" data-go="conflicts" title="Conflictos (Alt+3)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.4v.3"/></svg><span class="lbl">Conflictos TGI</span><span class="count red" id="cConf"></span></button>
-      <button class="nav" data-go="tray" title="Tray: familias guardadas y su CC (Alt+4)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5.5" cy="5" r="2.2"/><circle cx="11" cy="5.8" r="1.8"/><path d="M1.8 13.5c.4-2.6 1.9-4 3.7-4s3.3 1.4 3.7 4M9.4 9.8c.5-.4 1-.6 1.6-.6 1.5 0 2.6 1.2 2.9 4.3"/></svg><span class="lbl">Tray</span><span class="count" id="cTray"></span></button>
-      <button class="nav" data-go="catalog" title="Descubrir mods: CurseForge, tu carpeta Descargas y otros sitios (Alt+5)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M10.6 5.4L9.2 9.2 5.4 10.6 6.8 6.8z"/></svg><span class="lbl">Descubrir</span><span class="count blue" id="cDl"></span></button>
+      <button class="nav" data-go="home" title="Inicio (Alt+1)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 7.2L8 2.5l5.5 4.7V13a.8.8 0 0 1-.8.8H9.6V10H6.4v3.8H3.3a.8.8 0 0 1-.8-.8z"/></svg><span class="lbl">Inicio</span></button>
+      <button class="nav" data-go="explorer" title="Biblioteca: todo tu CC y tus mods (Alt+2)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l6 3-6 3-6-3z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/></svg><span class="lbl">Biblioteca</span><span class="count" id="cMerges"></span></button>
+      <button class="nav" data-go="conflicts" title="Revisar: cosas repetidas o que pueden fallar (Alt+3)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3.2M8 11.4v.3"/></svg><span class="lbl">Revisar</span><span class="count red" id="cConf"></span></button>
+      <button class="nav" data-go="tray" title="Sims y lotes guardados con su CC (Alt+4)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5.5" cy="5" r="2.2"/><circle cx="11" cy="5.8" r="1.8"/><path d="M1.8 13.5c.4-2.6 1.9-4 3.7-4s3.3 1.4 3.7 4M9.4 9.8c.5-.4 1-.6 1.6-.6 1.5 0 2.6 1.2 2.9 4.3"/></svg><span class="lbl">Sims y lotes</span><span class="count" id="cTray"></span></button>
+      <button class="nav" data-go="catalog" title="Descargas: tu carpeta Descargas y el catálogo (Alt+5)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 13.5h11"/></svg><span class="lbl">Descargas</span><span class="count blue" id="cDl"></span></button>
     </div>
     <div class="side-sep"></div>
-    <div class="side-label">Flujos guiados</div>
-    <div class="side-flows">
-      <button class="flow" data-write data-real data-flow="merge" title="Combinar archivos (Ctrl+M)"><span class="ico p"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 2v4a4 4 0 0 0 4 4h0a4 4 0 0 1 4 4M12 2v4a4 4 0 0 1-4 4"/></svg></span><span class="lbl">Combinar</span><span class="kbd">Ctrl+M</span></button>
-      <button class="flow" data-flow="install" title="Instalar paquete (Ctrl+I)"><span class="ico g"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 13.5h11"/></svg></span><span class="lbl">Instalar</span><span class="kbd">Ctrl+I</span></button>
+    <div class="side-group">
+      <button class="nav" data-go="tools" title="Juntar archivos, instalar y ordenar (Alt+6)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2v4a4 4 0 0 0 4 4h0a4 4 0 0 1 4 4M12 2v4a4 4 0 0 1-4 4"/></svg><span class="lbl"><span class="simple">Ordenar y acelerar</span><span class="adv">Herramientas</span></span></button>
+      <button class="nav" data-go="hist" title="Historial de cambios (Alt+7)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.6"/></svg><span class="lbl">Historial</span></button>
+      <button class="nav" data-go="set" title="Ajustes"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7L3.4 3.4"/></svg><span class="lbl">Ajustes</span></button>
     </div>
     <div class="storage" id="storage"></div>
   </nav>
   <div class="main-col">
     <header class="topbar">
-      <button class="cmd-trigger" id="cmdTrigger" aria-label="Abrir paleta de comandos"><span>Buscar merges, ítems, creadores o acciones…</span><span class="kbd">Ctrl+K</span></button>
+      <button class="cmd-trigger" id="cmdTrigger" aria-label="Abrir paleta de comandos"><span>Buscar prendas, creadores, archivos o acciones…</span><span class="kbd">Ctrl+K</span></button>
       <div class="top-right">
-        <button class="pill" data-write data-real id="cachePill"></button>
+        <div class="uiseg" role="radiogroup" aria-label="Modo de uso" id="uiSeg"><button type="button" role="radio" data-uimode="simple" title="Lo justo, en palabras simples">Simple</button><button type="button" role="radio" data-uimode="advanced" title="Archivos, claves y todas las herramientas">Avanzado</button></div>
+        <button class="pill adv" data-write data-real id="cachePill"></button>
         <button class="pill" id="gamePill" title="Se comprueba cada pocos segundos"></button>
         <button class="icon-btn" id="undoBtn" aria-label="Deshacer (Ctrl+Z)" title="Deshacer (Ctrl+Z)" disabled><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 3L2 6l3 3"/><path d="M2 6h8a4 4 0 0 1 0 8H7"/></svg></button>
         <button class="icon-btn" id="themeBtn" aria-label="Cambiar tema" title="Cambiar tema"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 0 7 7A5.5 5.5 0 0 1 8 1z" fill="currentColor"/></svg></button>
         <button class="icon-btn" id="setBtn" aria-label="Ajustes" title="Ajustes"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7L3.4 3.4"/></svg></button>
-        <button class="icon-btn" id="helpBtn" aria-label="Atajos de teclado" title="Atajos de teclado (?)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4M8 11.6v.2"/></svg></button>
+        <button class="icon-btn adv" id="helpBtn" aria-label="Atajos de teclado" title="Atajos de teclado (?)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4M8 11.6v.2"/></svg></button>
       </div>
     </header>
     <div id="infobars"></div>
     <main class="view" id="view"></main>
     <footer class="statusbar" id="statusbar">
       <span class="st-grp" id="statusLeft">Modshelf · Los Sims 4</span>
-      <span class="st-grp"><span class="kbd">Ctrl+K</span> Paleta · <span class="kbd">?</span> Atajos</span>
+      <span class="st-grp adv"><span class="kbd">Ctrl+K</span> Paleta · <span class="kbd">?</span> Atajos</span>
     </footer>
   </div>
 </div>

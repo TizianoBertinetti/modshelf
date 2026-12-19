@@ -1,5 +1,5 @@
 /* ============================== Descubrir mods (CurseForge + Descargas) ============================== */
-import { $, $$, TAURI, S, CT, fmt, esc, htmlText, debounce, toast } from "./state.js";
+import { $, $$, TAURI, S, CT, fmt, esc, htmlText, debounce, toast, thumbUrl } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 import { startInstallReal } from "./install.js";
 
@@ -25,7 +25,7 @@ function ctHide(paths) {
 function openSite(url) { TAURI.core.invoke("open_url", { url }).catch(e => toast(String(e))); }
 
 async function ctInit() {
-  if (CT.key === null) { try { const s = await TAURI.core.invoke("get_settings"); CT.key = s.curseforge; CT.own = s.curseforgeOwn; } catch { CT.key = false; } }
+  if (CT.key === null) { try { const s = await TAURI.core.invoke("get_settings"); CT.key = s.curseforge; CT.own = s.curseforgeOwn; } catch { CT.key = false; } if (S.view === "catalog") ctMain(); }
   if (CT.key && !CT.cats) TAURI.core.invoke("cf_categories").then(c => { CT.cats = c; if (S.view === "catalog") ctFilters(); }).catch(e => { CT.cats = []; CT.error = String(e); if (S.view === "catalog") ctResults(); });
   if (CT.key && !CT.mods.length && !CT.loading && !CT.error) ctSearch(false);
   ctDownloads();
@@ -59,22 +59,25 @@ async function ctSearch(more) {
 }
 export function renderCatalog() {
   const v = $("#view");
-  if (!TAURI) { v.innerHTML = `<div class="page"><h1>Descubrir mods</h1><div class="empty"><h3>Disponible en la app instalada</h3></div></div>`; return; }
-  v.innerHTML = `<div class="page"><h1>Descubrir mods</h1><p class="sub">Buscá en CurseForge e instalá con un clic, o bajá de otros sitios: lo que llegue a tu carpeta Descargas aparece acá para instalar.</p>
-    <div id="ctDl"></div><div id="ctMain"></div>
-    <h2 class="ct-h2">Otros sitios</h2><p class="muted" style="font-size:.94rem;margin-bottom:10px">Se abren en tu navegador. Lo que bajes aparece arriba, en “Bajado a Descargas”.</p>
+  if (!TAURI) { v.innerHTML = `<div class="page"><h1>Descargas</h1><div class="empty"><h3>Disponible en la app instalada</h3></div></div>`; return; }
+  v.innerHTML = `<div class="page"><h1>Descargas</h1><p class="sub">Lo que bajes de cualquier sitio y llegue a tu carpeta Descargas aparece acá, listo para instalar.</p>
+    <div id="ctDl"></div><div id="ctMain"></div><div id="ctGame"></div>
+    <h2 class="ct-h2">Otros sitios</h2><p class="muted" style="font-size:.94rem;margin-bottom:10px">Se abren en tu navegador. Lo que bajes aparece arriba, en “En tu carpeta Descargas”.</p>
     <div class="ct-side">${CT_SITES.map(([n, u, d]) => `<button class="site" data-site="${esc(u)}"><b>${esc(n)}</b><span>${esc(d)}</span></button>`).join("")}</div></div>`;
   $$("[data-site]", v).forEach(b => b.onclick = () => openSite(b.dataset.site));
-  ctMain(); ctDlPanel(); ctInit(); ctPoll();
+  ctMain(); ctDlPanel(); ctInit(); ctPoll(); gcRender();
 }
 function ctMain() {
   const el = $("#ctMain"); if (!el) return;
   if (CT.key === null) { el.innerHTML = ""; return; }
   if (!CT.key) {
-    el.innerHTML = `<div class="panel" style="padding:18px;margin-top:18px"><h3 style="font-size:1.15rem">Conectar con CurseForge</h3>
+    el.innerHTML = `<section class="cf-wait"><div class="cf-wait-h"><span class="tag amber">En revisión</span><h2>El catálogo de CurseForge llega pronto</h2></div>
+    <p>Pedimos a CurseForge permiso para mostrar su catálogo acá adentro. Cuando lo aprueben vas a poder buscar ropa, pelo, muebles y mods, y instalarlos con un clic. Mientras tanto, lo que bajes desde la web aparece arriba, en tu carpeta Descargas.</p>
+    <ol class="cf-steps"><li class="done">Solicitud enviada</li><li class="now">CurseForge la está revisando</li><li>Catálogo dentro de Modshelf</li></ol></section>
+    <details class="adv cf-own"><summary>Tengo mi propia clave de CurseForge</summary><div class="panel" style="padding:18px;margin-top:10px"><h3 style="font-size:1.15rem">Conectar con CurseForge</h3>
     <p class="muted" style="font-size:.94rem;line-height:1.55;margin-top:6px;max-width:640px">CurseForge pide una clave gratuita para que otras apps lean su catálogo. Pedila en la consola de CurseForge para desarrolladores (con tu cuenta de CurseForge), copiala y pegala acá. Queda guardada solo en esta computadora.</p>
     <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;max-width:640px"><input class="input" id="cfKey" type="password" autocomplete="off" spellcheck="false" placeholder="Clave de la API de CurseForge" style="flex:1;min-width:240px"><button class="btn primary" id="cfSave">Conectar</button><button class="btn" id="cfGet">Pedir una clave</button></div>
-    <div id="cfErr" class="depth-bad" style="font-size:.9rem;margin-top:8px"></div></div>`;
+    <div id="cfErr" class="depth-bad" style="font-size:.9rem;margin-top:8px"></div></div></details>`;
     $("#cfGet").onclick = () => openSite("https://console.curseforge.com/");
     const save = async () => {
       const b = $("#cfSave"), key = $("#cfKey").value; if (!key.trim()) return;
@@ -167,14 +170,80 @@ function ctDetail(m) {
 function ctDlPanel() {
   const el = $("#ctDl"); if (!el) return;
   const hid = ctHidden(), list = (CT.dl || []).filter(d => !hid.has(d.path)), fresh = list.filter(d => !d.installed);
-  if (!list.length) { el.innerHTML = ""; return; }
-  el.innerHTML = `<h2 class="ct-h2" style="margin-top:18px">Bajado a Descargas</h2><p class="muted" style="font-size:.94rem;margin-bottom:10px">Mods de los últimos 14 días. Antes de copiar nada vas a ver qué trae cada uno y dónde va.</p>
+  if (!list.length) { el.innerHTML = `<div class="panel empty-dl"><b>Todavía no hay descargas nuevas</b><span class="muted">Cuando bajes un mod (.zip, .rar, .7z o .package), aparece acá solo.</span></div>`; return; }
+  el.innerHTML = `<h2 class="ct-h2" style="margin-top:18px">En tu carpeta Descargas</h2><p class="muted" style="font-size:.94rem;margin-bottom:10px">Mods de los últimos 14 días. Antes de copiar nada vas a ver qué trae cada uno y dónde va.</p>
     <div class="panel">${list.slice(0, 12).map((d, i) => `<div class="dl-row"><div class="n"><div class="mono" title="${esc(d.path)}">${esc(d.name)}</div><div class="muted" style="font-size:.88rem">${fmt(d.size)} · ${ctAgo(new Date(d.modified).toISOString())}</div></div>
-      ${d.installed ? '<span class="tag green">Ya está en Mods</span>' : d.kind === "script" ? '<span class="tag blue">Script</span>' : d.kind === "archive" ? '<span class="tag">Comprimido</span>' : '<span class="tag purple">Package</span>'}
+      ${d.installed ? '<span class="tag green">Ya está en Mods</span>' : d.kind === "script" ? '<span class="tag blue">Mod de juego</span>' : d.kind === "archive" ? '<span class="tag">Comprimido</span>' : '<span class="tag purple">CC</span>'}
       <button class="btn sm ${d.installed ? "" : "primary"}" data-dlin="${i}">${d.installed ? "Actualizar" : "Instalar"}</button><button class="btn sm" data-dlhide="${i}" title="No mostrar más este archivo" aria-label="Ocultar ${esc(d.name)}">Ocultar</button></div>`).join("")}</div>
     ${fresh.length > 1 ? `<div style="margin-top:8px"><button class="btn sm" id="dlAll">Instalar los ${fresh.length} nuevos</button></div>` : ""}`;
   const shown = list.slice(0, 12);
   $$("[data-dlin]", el).forEach(b => b.onclick = () => startInstallReal([shown[+b.dataset.dlin].path]));
   $$("[data-dlhide]", el).forEach(b => b.onclick = () => { ctHide([shown[+b.dataset.dlhide].path]); ctDownloads(); });
   const all = $("#dlAll"); if (all) all.onclick = () => startInstallReal(fresh.map(d => d.path));
+}
+
+/* ------------------------------ Vista previa: la ropa del juego ------------------------------ */
+// Mientras CurseForge revisa la solicitud, el catálogo se prueba con la ropa que ya trae el juego.
+// Solo lectura: nada se copia a Mods.
+const GC = { group: "", pack: "", q: "", items: [], total: 0, groups: [], packs: [], loading: false, error: "", seq: 0, pick: {} };
+const GC_GROUPS = ["Ropa", "Pelo", "Accesorios", "Maquillaje y piel", "Otros CC"];
+const packName = p => p === "Juego base" ? p : `Pack ${p}`;
+async function gcLoad(more) {
+  const seq = ++GC.seq; GC.loading = true; GC.error = "";
+  if (!more) { GC.items = []; GC.pick = {}; }
+  gcResults();
+  try {
+    const r = await TAURI.core.invoke("game_catalog", { group: GC.group, pack: GC.pack, query: GC.q, offset: more ? GC.items.length : 0, limit: 60 });
+    if (seq !== GC.seq) return;
+    GC.items = more ? GC.items.concat(r.items) : r.items; GC.total = r.total; GC.groups = r.groups; GC.packs = r.packs;
+  } catch (e) { if (seq !== GC.seq) return; GC.error = String(e); }
+  GC.loading = false;
+  if (S.view === "catalog") { gcFilters(); gcResults(); }
+}
+function gcRender() {
+  const el = $("#ctGame"); if (!el) return;
+  el.innerHTML = `<h2 class="ct-h2">Vista previa del catálogo</h2>
+    <p class="muted gc-sub">Así se va a ver el catálogo. Mientras tanto lo probamos con la ropa que ya trae tu juego: solo se mira, no se copia nada a Mods.</p>
+    <div class="ct-filters" id="gcFilters"></div><div id="gcRes"></div>`;
+  gcFilters(); gcLoad(false);
+}
+function gcFilters() {
+  const el = $("#gcFilters"); if (!el) return;
+  const keepFocus = document.activeElement?.id === "gcQ";
+  const n = Object.fromEntries(GC.groups), all = GC.groups.reduce((a, g) => a + g[1], 0);
+  const chip = (v, label, c) => `<button class="chip${GC.group === v ? " on" : ""}" data-gcg="${esc(v)}" aria-pressed="${GC.group === v}">${esc(label)}${c ? ` <span class="n">${c.toLocaleString("es")}</span>` : ""}</button>`;
+  el.innerHTML = `<div class="chips" role="group" aria-label="Tipo">${chip("", "Todo", all)}${GC_GROUPS.filter(g => n[g]).map(g => chip(g, g, n[g])).join("")}</div>
+    <input class="input" id="gcQ" type="search" placeholder="Buscar en la ropa del juego" value="${esc(GC.q)}" aria-label="Buscar en la ropa del juego">
+    <select class="select" id="gcPack" aria-label="Origen"><option value="">Juego base y packs</option>${GC.packs.map(([p, c]) => `<option value="${esc(p)}" ${GC.pack === p ? "selected" : ""}>${esc(packName(p))} (${c.toLocaleString("es")})</option>`).join("")}</select>`;
+  $$("[data-gcg]", el).forEach(b => b.onclick = () => { GC.group = b.dataset.gcg; GC.pack = ""; gcLoad(false); });
+  const q = $("#gcQ");
+  q.oninput = debounce(() => { GC.q = q.value; gcLoad(false); }, 350);
+  if (keepFocus) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  $("#gcPack").onchange = e => { GC.pack = e.target.value; gcLoad(false); };
+}
+// Las miniaturas del juego son JPEG con la transparencia aparte: se recorta con una máscara, como en la Biblioteca.
+const gcImg = inst => { const u = thumbUrl("game/" + inst); return `<img loading="lazy" decoding="async" alt="" class="masked" src="${u}" style="-webkit-mask-image:url('${u}?alpha');mask-image:url('${u}?alpha')">`; };
+const hex6 = c => "#" + (c & 0xffffff).toString(16).padStart(6, "0");
+function gcCard(it, i) {
+  const cur = GC.pick[i] || 0, sw = it.swatches[cur] || it.swatches[0];
+  const dots = it.swatches.slice(0, 8).map(([, c], k) => `<button class="sw${k === cur ? " on" : ""}" data-gci="${i}" data-gck="${k}" style="background:${hex6(c)}" aria-label="Color ${k + 1} de ${it.swatches.length}" title="Color ${k + 1} de ${it.swatches.length}"></button>`).join("");
+  return `<article class="gc-card"><div class="gc-thumb">${gcImg(sw[0])}</div>
+    <div class="gc-txt"><b title="${esc(it.title)}">${esc(it.title)}</b><span class="muted">${esc(it.kind)}${it.gender ? ` · ${esc(it.gender)}` : ""} · ${esc(packName(it.pack))}</span><span class="muted adv mono gc-raw">${esc(it.name)}</span>
+    <div class="gc-sw">${dots}${it.swatches.length > 8 ? `<span class="muted">+${it.swatches.length - 8}</span>` : ""}</div>
+    <div class="gc-foot"><span class="tag green">En tu juego</span><button class="btn sm" disabled title="Las prendas del juego no hace falta instalarlas">Instalar</button></div></div></article>`;
+}
+function gcResults() {
+  const el = $("#gcRes"); if (!el) return;
+  if (GC.error) { el.innerHTML = `<div class="panel empty-dl"><b>No se pudo leer la ropa del juego</b><span class="muted">${esc(GC.error)}</span></div>`; return; }
+  if (GC.loading && !GC.items.length) { el.innerHTML = `<div class="panel empty-dl"><b>Leyendo la ropa del juego…</b><span class="muted">La primera vez tarda un poco; después abre al instante.</span></div>`; return; }
+  if (!GC.items.length) { el.innerHTML = `<div class="panel empty-dl"><b>No hay prendas con esos filtros</b></div>`; return; }
+  el.innerHTML = `<div class="gc-grid">${GC.items.map(gcCard).join("")}</div>
+    <div class="gc-more"><span class="muted">${GC.items.length.toLocaleString("es")} de ${GC.total.toLocaleString("es")}</span>${GC.items.length < GC.total ? `<button class="btn" id="gcMore" ${GC.loading ? "disabled" : ""}>${GC.loading ? "Cargando…" : "Ver más"}</button>` : ""}</div>`;
+  $$("[data-gci]", el).forEach(b => b.onclick = () => {
+    const i = +b.dataset.gci, k = +b.dataset.gck; GC.pick[i] = k;
+    const card = b.closest(".gc-card");
+    card.querySelector(".gc-thumb").innerHTML = gcImg(GC.items[i].swatches[k][0]);
+    $$(".sw", card).forEach((x, j) => x.classList.toggle("on", j === k));
+  });
+  const m = $("#gcMore"); if (m) m.onclick = () => gcLoad(true);
 }

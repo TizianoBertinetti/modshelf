@@ -186,6 +186,14 @@ pub fn cas3d_response(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Respons
 /// `http://thumb.localhost/<archivo>/<tipo>/<grupo>/<instancia>[?alpha]`
 pub fn thumb_response(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let parts: Vec<&str> = req.uri().path().trim_matches('/').split('/').collect();
+    // Miniaturas de la ropa del juego (catálogo de prueba): `thumb://localhost/game/<instancia>`.
+    if let ["game", inst] = parts[..] {
+        let want_alpha = req.uri().query().is_some_and(|q| q.contains("alpha"));
+        return match u64::from_str_radix(inst, 16).ok().and_then(crate::game::game_thumb) {
+            Some(data) => thumb_body(data, want_alpha, cors_origin(req)),
+            None => empty_404(),
+        };
+    }
     let [p, t, g, i] = parts[..] else {
         return empty_404();
     };

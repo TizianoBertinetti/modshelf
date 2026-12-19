@@ -1,5 +1,5 @@
 /* ============================== Visor 3D (WebGL) ============================== */
-import { $, $$, TAURI, C3, D, store, esc, plural, thumbUrl } from "./state.js";
+import { $, $$, TAURI, C3, D, store, esc, plural, thumbUrl, toast, isSimple } from "./state.js";
 import { openModal } from "./modals.js";
 
 function m4mul(a, b) {
@@ -34,6 +34,37 @@ function parseMeshes(buf) {
   }
   return out;
 }
+/** Aristas únicas de una malla de triángulos (para el modo alambre). */
+function edgesOf(idx) {
+  const seen = new Set(), out = [];
+  for (let i = 0; i + 2 < idx.length; i += 3) {
+    for (const [a, b] of [[idx[i], idx[i + 1]], [idx[i + 1], idx[i + 2]], [idx[i + 2], idx[i]]]) {
+      const lo = Math.min(a, b), hi = Math.max(a, b), k = lo * 4194304 + hi;
+      if (!seen.has(k)) { seen.add(k); out.push(lo, hi); }
+    }
+  }
+  return new Uint32Array(out);
+}
+
+/* Escenas: fondo (clase CSS del escenario) + luces. */
+const SCENES = {
+  dark: { label: "Oscuro", amb: 0.42, key: 0.62, fill: 0.18, rim: 0.12, tint: [1, 1, 1], line: [0.86, 0.88, 0.94], shadow: 0.55 },
+  light: { label: "Claro", amb: 0.50, key: 0.55, fill: 0.22, rim: 0.05, tint: [1, 1, 1], line: [0.16, 0.16, 0.19], shadow: 0.28 },
+  warm: { label: "Exterior", amb: 0.38, key: 0.74, fill: 0.16, rim: 0.10, tint: [1.0, 0.93, 0.82], line: [0.18, 0.15, 0.13], shadow: 0.34 },
+};
+const SKINS = [
+  { label: "Muy clara", c: [0.96, 0.83, 0.74] }, { label: "Clara", c: [0.88, 0.71, 0.60] }, { label: "Media", c: [0.80, 0.65, 0.56] },
+  { label: "Morena", c: [0.60, 0.43, 0.32] }, { label: "Oscura", c: [0.38, 0.26, 0.20] },
+];
+const CLAY = [0.74, 0.72, 0.69];
+/* Encuadres por zona (fracciones de la altura), según las proporciones de cada edad. */
+const ZONE_FR = {
+  adult: { body: [0, 1], face: [0.84, 1.0], torso: [0.48, 0.86], legs: [0.06, 0.56], feet: [-0.01, 0.13] },
+  child: { body: [0, 1], face: [0.78, 1.0], torso: [0.44, 0.82], legs: [0.05, 0.52], feet: [-0.01, 0.14] },
+  small: { body: [0, 1], face: [0.66, 1.0], torso: [0.36, 0.74], legs: [0.04, 0.44], feet: [-0.01, 0.15] },
+};
+const zoneSet = set => set === "cu" ? "child" : set === "pu" || set === "iu" ? "small" : "adult";
+
 function makeViewer(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: false });
   if (!gl) return null;
@@ -46,54 +77,114 @@ function makeViewer(canvas) {
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
 in vec3 aP;in vec3 aN;in vec2 aT;uniform mat4 uMVP;out vec3 vN;out vec2 vT;out vec3 vP;
 void main(){gl_Position=uMVP*vec4(aP,1.);vN=aN;vT=aT;vP=aP;}`));
+  // uMode: 0 normal, 1 arcilla (sin textura), 2 color plano (líneas), 3 sombra del piso.
   gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
-precision mediump float;in vec3 vN;in vec2 vT;in vec3 vP;uniform sampler2D uTex;uniform bool uHasTex;uniform vec3 uEye;uniform vec3 uColor;uniform bool uOnSkin;uniform sampler2D uSkin;uniform bool uHasSkin;uniform bool uIsSkin;uniform bool uBlend;out vec4 o;
-void main(){vec3 skin=uHasSkin?texture(uSkin,vT).rgb:uColor;vec4 c=uHasTex?texture(uTex,vT):vec4(uIsSkin?skin:uColor,1.);
- if(uOnSkin&&uHasTex)c=vec4(mix(skin,c.rgb,c.a),1.);else if(uBlend){if(c.a<.02)discard;}else if(c.a<.4)discard;
+precision mediump float;in vec3 vN;in vec2 vT;in vec3 vP;uniform sampler2D uTex;uniform bool uHasTex;uniform vec3 uEye;uniform vec3 uColor;uniform bool uOnSkin;uniform sampler2D uSkin;uniform bool uHasSkin;uniform bool uIsSkin;uniform bool uBlend;
+uniform int uMode;uniform vec3 uFlat;uniform float uAlpha;uniform vec4 uLight;uniform vec3 uTint;uniform vec3 uSkinC;uniform bool uOpaque;out vec4 o;
+void main(){
+ if(uMode==2){o=vec4(uFlat,uAlpha);return;}
+ if(uMode==3){float r=length(vT);if(r>1.)discard;o=vec4(0.,0.,0.,uAlpha*pow(1.-r,1.6));return;}
+ vec3 skin=uHasSkin?texture(uSkin,vT).rgb:uSkinC;bool tex=uHasTex&&uMode==0;
+ vec4 c=tex?texture(uTex,vT):vec4(uIsSkin?skin:uColor,1.);if(uOpaque)c.a=1.;
+ if(uMode==1&&!uIsSkin&&!uOnSkin)c.rgb=uColor;
+ if(uOnSkin&&tex)c=vec4(mix(skin,c.rgb,c.a),1.);else if(uBlend){if(c.a<.02)discard;}else if(tex&&c.a<.4)discard;
  vec3 n=normalize(vN);if(!gl_FrontFacing)n=-n;vec3 v=normalize(uEye-vP);
  float key=max(dot(n,normalize(vec3(.5,.8,.7))),0.),fill=max(dot(n,normalize(vec3(-.6,.3,-.4))),0.);
  float rim=pow(1.-max(dot(n,v),0.),3.);
- o=vec4(c.rgb*(.42+.62*key+.18*fill)+rim*.12,uBlend?max(c.a,.12):1.);}`));
+ o=vec4(c.rgb*(uLight.x+uLight.y*key*uTint+uLight.z*fill)+rim*uLight.w,uBlend?max(c.a,.12):1.);}`));
   gl.linkProgram(prog); gl.useProgram(prog);
+  const U = n => gl.getUniformLocation(prog, n);
   const loc = {
     p: gl.getAttribLocation(prog, "aP"), n: gl.getAttribLocation(prog, "aN"), t: gl.getAttribLocation(prog, "aT"),
-    mvp: gl.getUniformLocation(prog, "uMVP"), has: gl.getUniformLocation(prog, "uHasTex"),
-    eye: gl.getUniformLocation(prog, "uEye"), color: gl.getUniformLocation(prog, "uColor"),
-    onSkin: gl.getUniformLocation(prog, "uOnSkin"), skin: gl.getUniformLocation(prog, "uSkin"),
-    hasSkin: gl.getUniformLocation(prog, "uHasSkin"), isSkin: gl.getUniformLocation(prog, "uIsSkin"),
-    blend: gl.getUniformLocation(prog, "uBlend"),
+    mvp: U("uMVP"), has: U("uHasTex"), eye: U("uEye"), color: U("uColor"), onSkin: U("uOnSkin"), skin: U("uSkin"),
+    hasSkin: U("uHasSkin"), isSkin: U("uIsSkin"), blend: U("uBlend"), mode: U("uMode"), flat: U("uFlat"), alpha: U("uAlpha"),
+    light: U("uLight"), tint: U("uTint"), skinC: U("uSkinC"), opaque: U("uOpaque"),
   };
-  gl.uniform1i(gl.getUniformLocation(prog, "uTex"), 0); gl.uniform1i(loc.skin, 1);
-  const st = { meshes: [], base: [], parts: [], showBase: true, tex: null, skin: null, onSkin: false, yaw: 0.5, pitch: 0.1, dist: 3, center: [0, 1, 0], radius: 1, raf: 0 };
+  gl.uniform1i(U("uTex"), 0); gl.uniform1i(loc.skin, 1);
+  const st = {
+    meshes: [], base: [], parts: [], showBase: true, tex: null, skin: null, onSkin: false,
+    yaw: 0.5, pitch: 0.1, dist: 3, center: [0, 1, 0], radius: 1, lo: [0, 0, 0], hi: [0, 2, 0], raf: 0,
+    mode: "tex", raw: false, zones: ZONE_FR.adult, scene: SCENES.dark, floor: true, skinC: SKINS[2].c, spin: false, anim: null, listeners: [],
+  };
+  // Piso: un cuadrado con coordenadas -1..1 para dibujar una sombra suave y redonda.
+  const floor = (() => {
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const b = (data, attr, size) => { const x = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, x); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(attr); gl.vertexAttribPointer(attr, size, gl.FLOAT, false, 0, 0); };
+    b(new Float32Array([-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1]), loc.p, 3);
+    b(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), loc.n, 3);
+    b(new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]), loc.t, 2);
+    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return vao;
+  })();
+  const eyePos = () => {
+    const c = st.center;
+    return [c[0] + st.dist * Math.cos(st.pitch) * Math.sin(st.yaw), c[1] + st.dist * Math.sin(st.pitch), c[2] + st.dist * Math.cos(st.pitch) * Math.cos(st.yaw)];
+  };
+  const lines = m => { if (!m.lines) { const e = edgesOf(m.idx); m.lines = gl.createBuffer(); gl.bindVertexArray(m.vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.lines); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, e, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); gl.bindVertexArray(null); m.lineCount = e.length; } return m; };
+  const drawTris = m => { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0); };
+  const drawLines = m => { lines(m); gl.bindVertexArray(m.vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.lines); gl.drawElements(gl.LINES, m.lineCount, gl.UNSIGNED_INT, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); };
   const draw = () => {
     st.raf = 0;
+    if (st.anim) {
+      const a = st.anim, t = Math.min(1, (performance.now() - a.t0) / a.ms), e = 1 - Math.pow(1 - t, 3);
+      for (const k of ["yaw", "pitch", "dist"]) st[k] = a.from[k] + (a.to[k] - a.from[k]) * e;
+      st.center = a.from.center.map((v, i) => v + (a.to.center[i] - v) * e);
+      if (t >= 1) st.anim = null;
+    } else if (st.spin) st.yaw += 0.006;
     const w = canvas.clientWidth, h = canvas.clientHeight, dpr = devicePixelRatio || 1;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
-    const c = st.center, eye = [c[0] + st.dist * Math.cos(st.pitch) * Math.sin(st.yaw), c[1] + st.dist * Math.sin(st.pitch), c[2] + st.dist * Math.cos(st.pitch) * Math.cos(st.yaw)];
-    gl.uniformMatrix4fv(loc.mvp, false, m4mul(m4persp(0.6, w / Math.max(h, 1), st.radius * 0.02, st.radius * 40), m4look(eye, c)));
-    gl.uniform3fv(loc.eye, eye);
-    if (st.showBase) { gl.uniform1i(loc.has, 0); gl.uniform3f(loc.color, 0.80, 0.65, 0.56); for (const m of st.base) { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0); } }
-    const onSkin = st.onSkin && !!st.tex;
-    gl.uniform1i(loc.onSkin, onSkin ? 1 : 0);
-    if (onSkin) gl.uniform3f(loc.color, 0.80, 0.65, 0.56); else gl.uniform3f(loc.color, 0.72, 0.74, 0.78);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
+    const eye = eyePos(), sc = st.scene;
+    gl.uniformMatrix4fv(loc.mvp, false, m4mul(m4persp(0.6, w / Math.max(h, 1), st.radius * 0.02, st.radius * 40), m4look(eye, st.center)));
+    gl.uniform3fv(loc.eye, eye); gl.uniform4f(loc.light, sc.amb, sc.key, sc.fill, sc.rim); gl.uniform3fv(loc.tint, sc.tint); gl.uniform3fv(loc.skinC, st.skinC);
+    gl.uniform1i(loc.mode, 0); gl.uniform1i(loc.isSkin, 0); gl.uniform1i(loc.blend, 0);
+    // Sombra del piso, debajo de todo.
+    if (st.floor) {
+      const s = st.radius * 0.75, y = st.lo[1], cx = (st.lo[0] + st.hi[0]) / 2, cz = (st.lo[2] + st.hi[2]) / 2;
+      const mvpF = m4mul(m4mul(m4persp(0.6, w / Math.max(h, 1), st.radius * 0.02, st.radius * 40), m4look(eye, st.center)), new Float32Array([s, 0, 0, 0, 0, 1, 0, 0, 0, 0, s, 0, cx, y, cz, 1]));
+      gl.uniformMatrix4fv(loc.mvp, false, mvpF); gl.uniform1i(loc.mode, 3); gl.uniform1f(loc.alpha, sc.shadow);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      gl.bindVertexArray(floor); gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0);
+      gl.disable(gl.BLEND); gl.depthMask(true); gl.uniform1i(loc.mode, 0);
+      gl.uniformMatrix4fv(loc.mvp, false, m4mul(m4persp(0.6, w / Math.max(h, 1), st.radius * 0.02, st.radius * 40), m4look(eye, st.center)));
+    }
+    const wireOnly = st.mode === "wire", wired = st.mode === "wire" || st.mode === "texwire";
+    const fillMode = st.mode === "clay" ? 1 : 0;
+    if (wireOnly) gl.colorMask(false, false, false, false);
+    if (wired) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1); }
+    gl.uniform1i(loc.mode, fillMode);
+    if (st.showBase) { gl.uniform1i(loc.has, 0); gl.uniform1i(loc.isSkin, 1); st.base.forEach(drawTris); gl.uniform1i(loc.isSkin, 0); }
+    const onSkin = st.onSkin && !!st.tex && !st.raw;
+    gl.uniform1i(loc.onSkin, onSkin && fillMode === 0 ? 1 : 0); gl.uniform1i(loc.opaque, st.raw ? 1 : 0);
+    gl.uniform3fv(loc.color, fillMode ? CLAY : [0.72, 0.74, 0.78]);
     gl.uniform1i(loc.has, st.tex ? 1 : 0);
     if (st.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, st.tex); }
-    for (const m of st.meshes) { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0); }
-    gl.uniform1i(loc.onSkin, 0);
+    st.meshes.forEach(drawTris);
+    gl.uniform1i(loc.onSkin, 0); gl.uniform1i(loc.opaque, 0);
     gl.uniform1i(loc.hasSkin, st.skin ? 1 : 0);
     if (st.skin) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, st.skin); gl.activeTexture(gl.TEXTURE0); }
     const order = [...st.parts.filter(p => !p.blend), ...st.parts.filter(p => p.blend)];
     for (const p of order) {
-      gl.uniform1i(loc.onSkin, p.onSkin ? 1 : 0); gl.uniform1i(loc.isSkin, p.skin ? 1 : 0); gl.uniform1i(loc.blend, p.blend ? 1 : 0);
-      if (p.blend) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+      gl.uniform1i(loc.onSkin, p.onSkin && fillMode === 0 ? 1 : 0); gl.uniform1i(loc.isSkin, p.skin ? 1 : 0); gl.uniform1i(loc.blend, p.blend && !wireOnly ? 1 : 0);
+      if (p.blend && !wireOnly) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
       else { gl.disable(gl.BLEND); gl.depthMask(true); }
-      if (p.skin || !p.tex) { gl.uniform1i(loc.has, 0); gl.uniform3f(loc.color, ...(p.skin || p.onSkin ? [0.80, 0.65, 0.56] : [0.72, 0.74, 0.78])); }
-      else { gl.uniform1i(loc.has, 1); gl.uniform3f(loc.color, 0.80, 0.65, 0.56); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, p.tex); }
-      for (const m of p.arr) { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0); }
+      if (p.skin || !p.tex) { gl.uniform1i(loc.has, 0); gl.uniform3fv(loc.color, fillMode ? CLAY : [0.72, 0.74, 0.78]); }
+      else { gl.uniform1i(loc.has, 1); gl.uniform3fv(loc.color, fillMode ? CLAY : [0.80, 0.65, 0.56]); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, p.tex); }
+      p.arr.forEach(drawTris);
     }
     gl.disable(gl.BLEND); gl.depthMask(true); gl.uniform1i(loc.blend, 0); gl.uniform1i(loc.onSkin, 0); gl.uniform1i(loc.isSkin, 0); gl.uniform1i(loc.hasSkin, 0);
+    gl.colorMask(true, true, true, true); gl.disable(gl.POLYGON_OFFSET_FILL);
+    if (wired) {
+      gl.uniform1i(loc.mode, 2); gl.uniform3fv(loc.flat, sc.line); gl.uniform1f(loc.alpha, wireOnly ? 0.9 : 0.35);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      st.meshes.forEach(drawLines); st.parts.forEach(p => p.arr.forEach(drawLines));
+      if (st.showBase && wireOnly) { gl.uniform1f(loc.alpha, 0.18); st.base.forEach(drawLines); }
+      gl.disable(gl.BLEND); gl.depthMask(true); gl.uniform1i(loc.mode, 0);
+    }
+    if (st.anim || st.spin) st.raf = requestAnimationFrame(draw);
+    st.listeners.forEach(f => f(st));
   };
   const req = () => { if (!st.raf) st.raf = requestAnimationFrame(draw); };
   const buf = (data, attr, size) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(attr); gl.vertexAttribPointer(attr, size, gl.FLOAT, false, 0, 0); return b; };
@@ -104,65 +195,99 @@ void main(){vec3 skin=uHasSkin?texture(uSkin,vT).rgb:uColor;vec4 c=uHasTex?textu
     bufs.push(ib); gl.bindVertexArray(null);
     const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
     for (let i = 0; i < m.pos.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], m.pos[i + k]); hi[k] = Math.max(hi[k], m.pos[i + k]); }
-    return { vao, bufs, count: m.idx.length, lo, hi };
+    return { vao, bufs, ib, idx: m.idx, count: m.idx.length, verts: m.pos.length / 3, lo, hi, lines: null, lineCount: 0 };
   });
-  const free = arr => arr.forEach(m => { gl.deleteVertexArray(m.vao); m.bufs.forEach(b => gl.deleteBuffer(b)); });
+  const free = arr => arr.forEach(m => { gl.deleteVertexArray(m.vao); m.bufs.forEach(b => gl.deleteBuffer(b)); if (m.lines) gl.deleteBuffer(m.lines); });
+  const bounds = list => {
+    if (!list.length) return null;
+    return { lo: [0, 1, 2].map(k => Math.min(...list.map(m => m.lo[k]))), hi: [0, 1, 2].map(k => Math.max(...list.map(m => m.hi[k]))) };
+  };
+  const home = () => ({ yaw: 0.5, pitch: 0.1, dist: st.radius / Math.tan(0.3) * 1.08, center: [0, 1, 2].map(k => (st.lo[k] + st.hi[k]) / 2) });
+  const moveTo = (to, ms = 380) => {
+    const from = { yaw: st.yaw, pitch: st.pitch, dist: st.dist, center: st.center.slice() };
+    // Girar por el camino corto.
+    const ty = to.yaw ?? from.yaw, d = ((ty - from.yaw) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+    to = { ...from, ...to, yaw: from.yaw + d };
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.motion === "off") ms = 1;
+    st.anim = { from, to, t0: performance.now(), ms }; req();
+  };
   const frame = () => {
-    const all = [...st.meshes, ...(st.showBase ? st.base : []), ...st.parts.flatMap(p => p.arr)];
-    if (!all.length) return;
-    const lo = [0, 1, 2].map(k => Math.min(...all.map(m => m.lo[k]))), hi = [0, 1, 2].map(k => Math.max(...all.map(m => m.hi[k])));
-    st.center = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2);
-    st.radius = Math.max(0.05, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
-    api.reset();
+    const b = bounds([...st.meshes, ...(st.showBase ? st.base : []), ...st.parts.flatMap(p => p.arr)]);
+    if (!b) return;
+    st.lo = b.lo; st.hi = b.hi;
+    st.radius = Math.max(0.05, Math.hypot(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2]) / 2);
+    const h = home(); Object.assign(st, h); st.anim = null; req();
+  };
+  const tex2d = (img, unit = 0) => {
+    const t = gl.createTexture(); gl.activeTexture(unit ? gl.TEXTURE1 : gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+    return t;
   };
   const api = {
-    setMeshes(list, onSkin) { free(st.meshes); st.meshes = mk(list); st.onSkin = !!onSkin; frame(); return { verts: list.reduce((a, m) => a + m.pos.length / 3, 0), tris: list.reduce((a, m) => a + m.idx.length / 3, 0) }; },
+    setMeshes(list, onSkin, keepCamera) {
+      free(st.meshes); st.meshes = mk(list); st.onSkin = !!onSkin;
+      if (!keepCamera) frame(); else req();
+      return { verts: list.reduce((a, m) => a + m.pos.length / 3, 0), tris: list.reduce((a, m) => a + m.idx.length / 3, 0), meshes: list.length };
+    },
     setBase(list) { free(st.base); st.base = mk(list); frame(); },
     clearParts() { st.parts.forEach(p => { free(p.arr); if (p.tex) gl.deleteTexture(p.tex); }); st.parts = []; req(); },
     addPart(list, img, skin, onSkin, blend) {
-      const p = { arr: mk(list), tex: null, skin, onSkin, blend: !!blend };
-      if (img && !skin) {
-        p.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, p.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      }
+      const p = { arr: mk(list), tex: img && !skin ? tex2d(img) : null, skin, onSkin, blend: !!blend };
       st.parts.push(p); req();
       return p.arr.reduce((a, m) => a + m.count / 3, 0);
     },
-    setSkin(img) {
-      if (st.skin) gl.deleteTexture(st.skin); st.skin = null;
-      if (img) {
-        st.skin = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, st.skin);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.activeTexture(gl.TEXTURE0);
-      }
-      req();
-    },
+    setSkin(img) { if (st.skin) gl.deleteTexture(st.skin); st.skin = img ? tex2d(img, 1) : null; req(); },
+    /** Mostrar la textura tal cual (canales de relieve y brillo): opaca y sin mezclar con la piel. */
+    setRaw(on) { st.raw = !!on; req(); },
+    setTexture(img) { if (st.tex) gl.deleteTexture(st.tex); st.tex = img ? tex2d(img) : null; req(); },
     fit() { frame(); },
     showBase(on) { st.showBase = on; frame(); },
-    setTexture(img) {
-      if (st.tex) { gl.deleteTexture(st.tex); st.tex = null; }
-      if (img) {
-        st.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, st.tex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      }
-      req();
+    hasBase: () => st.base.length > 0,
+    reset() { moveTo(home()); },
+    /** Encuadre por zona del cuerpo (fracciones de la altura del maniquí o del modelo). */
+    zone(name) {
+      const b = bounds(st.base.length && st.showBase ? st.base : [...st.meshes, ...st.parts.flatMap(p => p.arr)]) || { lo: st.lo, hi: st.hi };
+      const Z = st.zones[name] || [0, 1];
+      const H = b.hi[1] - b.lo[1], y0 = b.lo[1] + H * Z[0], y1 = b.lo[1] + H * Z[1], half = Math.max((y1 - y0) / 2, st.radius * 0.08);
+      const cx = (b.lo[0] + b.hi[0]) / 2, cz = (b.lo[2] + b.hi[2]) / 2;
+      moveTo({ center: [cx, (y0 + y1) / 2, cz], dist: half / Math.tan(0.3) * 1.25, pitch: name === "feet" ? 0.25 : 0.06 });
     },
-    reset() { st.yaw = 0.5; st.pitch = 0.1; st.dist = st.radius / Math.tan(0.3) * 1.08; req(); },
-    dispose() { st.meshes = []; const l = gl.getExtension("WEBGL_lose_context"); if (l) l.loseContext(); },
+    setZones(kind) { st.zones = ZONE_FR[kind] || ZONE_FR.adult; },
+    view(yaw) { moveTo({ yaw, pitch: 0.06 }); },
+    setMode(m) { st.mode = m; req(); },
+    setScene(k) { st.scene = SCENES[k] || SCENES.dark; req(); },
+    setFloor(on) { st.floor = on; req(); },
+    setSkinColor(c) { st.skinC = c; req(); },
+    setSpin(on) { st.spin = on; req(); },
+    onDraw(f) { st.listeners.push(f); },
+    angle: () => st.yaw,
+    /** PNG del cuadro actual con fondo transparente. */
+    snapshot() { return new Promise(ok => { draw(); canvas.toBlob(ok, "image/png"); }); },
+    dispose() { st.listeners = []; st.spin = false; st.anim = null; st.meshes = []; const l = gl.getExtension("WEBGL_lose_context"); if (l) l.loseContext(); },
   };
   let drag = null;
-  canvas.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); };
-  canvas.onpointermove = e => { if (!drag) return; st.yaw -= (e.clientX - drag.x) * 0.01; st.pitch = Math.max(-1.4, Math.min(1.4, st.pitch + (e.clientY - drag.y) * 0.01)); drag = { x: e.clientX, y: e.clientY }; req(); };
+  canvas.oncontextmenu = e => e.preventDefault();
+  canvas.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey }; st.anim = null; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (drag.pan) {
+      const eye = eyePos(), z = norm3([eye[0] - st.center[0], eye[1] - st.center[1], eye[2] - st.center[2]]), x = norm3(cross3([0, 1, 0], z)), y = cross3(z, x);
+      const k = st.dist * 0.0016;
+      st.center = st.center.map((v, i) => v - x[i] * dx * k + y[i] * dy * k);
+    } else {
+      st.yaw -= dx * 0.01; st.pitch = Math.max(-1.4, Math.min(1.4, st.pitch + dy * 0.01));
+    }
+    drag.x = e.clientX; drag.y = e.clientY; req();
+  };
   canvas.onpointerup = () => drag = null;
-  canvas.onwheel = e => { e.preventDefault(); st.dist = Math.max(st.radius * 0.4, Math.min(st.radius * 10, st.dist * (e.deltaY > 0 ? 1.12 : 0.89))); req(); };
+  canvas.onwheel = e => { e.preventDefault(); st.anim = null; st.dist = Math.max(st.radius * 0.12, Math.min(st.radius * 10, st.dist * (e.deltaY > 0 ? 1.12 : 0.89))); req(); };
   canvas.ondblclick = () => api.reset();
   canvas.tabIndex = 0;
-  canvas.onkeydown = e => { const k = { ArrowLeft: [0.15, 0], ArrowRight: [-0.15, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[e.key]; if (k) { e.preventDefault(); st.yaw += k[0]; st.pitch = Math.max(-1.4, Math.min(1.4, st.pitch + k[1])); req(); } };
+  canvas.onkeydown = e => { const k = { ArrowLeft: [0.15, 0], ArrowRight: [-0.15, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[e.key]; if (k) { e.preventDefault(); e.stopPropagation(); st.anim = null; st.yaw += k[0]; st.pitch = Math.max(-1.4, Math.min(1.4, st.pitch + k[1])); req(); } };
   new ResizeObserver(req).observe(canvas);
   return api;
 }
@@ -189,78 +314,253 @@ function isTranslucent(img) {
   } catch { return false; }
 }
 
+/** Nombre aproximado de un color (#RRGGBB) en palabras simples. */
+export function colorName(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return "Color";
+  const n = parseInt(m[1], 16), r = (n >> 16) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  if (s < 0.14 || d < 0.06) return l > 0.9 ? "Blanco" : l > 0.68 ? "Gris claro" : l > 0.4 ? "Gris" : l > 0.16 ? "Gris oscuro" : "Negro";
+  let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h = (h * 60 + 360) % 360;
+  let base = h < 14 || h >= 345 ? "Rojo" : h < 40 ? "Naranja" : h < 66 ? "Amarillo" : h < 160 ? "Verde" : h < 195 ? "Turquesa" : h < 255 ? "Azul" : h < 290 ? "Violeta" : "Rosa";
+  if ((base === "Naranja" || base === "Rojo" || base === "Amarillo") && l < 0.42 && s < 0.75) base = "Marrón";
+  if (base === "Amarillo" && l < 0.45) return "Mostaza";
+  if (base === "Azul" && l > 0.68) return "Celeste";
+  if (base === "Rojo" && l > 0.68) return "Rosa" + (l > 0.85 ? " claro" : "");
+  if (base === "Naranja" && l > 0.72) return "Durazno";
+  return base + (l < 0.26 ? " oscuro" : l > 0.76 ? " claro" : "");
+}
+
+/** Qué tan pesada es una malla para el juego, según su tipo (umbrales orientativos). */
+function weightOf(tris, bodyType) {
+  const [a, b] = { [-2]: [45000, 110000], 2: [15000, 40000], 5: [9000, 28000], 6: [7000, 22000], 7: [7000, 22000], 8: [5000, 15000] }[bodyType] || [3500, 12000];
+  return tris < a ? { lvl: 0, word: "liviana", pct: Math.max(8, tris / a * 33) } : tris < b ? { lvl: 1, word: "normal", pct: 33 + (tris - a) / (b - a) * 33 } : { lvl: 2, word: "pesada", pct: Math.min(100, 66 + (tris - b) / b * 34) };
+}
+
+/* ------------------------------ Carcasa del visor ampliado ------------------------------ */
+const ZONES = [["body", "Cuerpo"], ["face", "Cara"], ["torso", "Torso"], ["legs", "Piernas"], ["feet", "Pies"]];
+const VIEWS = [[0, "Frente"], [Math.PI / 2, "Costado"], [Math.PI, "Atrás"]];
+const MODES = [["tex", "Textura", "Con sus colores y texturas"], ["clay", "Arcilla", "Solo la forma, sin colores"], ["wire", "Alambre", "La malla: cada línea es un borde de triángulo"], ["texwire", "Textura + alambre", "Colores con la malla encima"]];
+const VPREF_KEY = "modshelf-visor";
+const VP = (() => { try { return { scene: "dark", floor: true, skin: 2, mode: "tex", ...JSON.parse(localStorage.getItem(VPREF_KEY) || "{}") }; } catch { return { scene: "dark", floor: true, skin: 2, mode: "tex" }; } })();
+const saveVP = () => { try { localStorage.setItem(VPREF_KEY, JSON.stringify(VP)); } catch {} };
+
+function shellHTML({ title, sub, file, human, sideExtra = "", strip = "", stripLabel = "Colores" }) {
+  const seg = (attr, list, cur) => list.map(([v, l, t]) => `<button ${attr}="${v}" aria-pressed="${v === cur}"${t ? ` title="${esc(t)}"` : ""}>${l}</button>`).join("");
+  return `<div class="vx">
+  <div class="vx-top">
+    <div class="vx-title"><h2>${esc(title)}</h2><p>${esc(sub)}${file ? `<span class="adv"> · ${esc(file)}</span>` : ""}</p></div>
+    <div class="vx-tools">
+      <div class="seg-group adv" role="group" aria-label="Modo de vista">${seg("data-vmode", MODES, VP.mode)}</div>
+      <div class="seg-group simple" role="group" aria-label="Modo de vista">${seg("data-vmode", MODES.slice(0, 2), VP.mode === "clay" ? "clay" : "tex")}</div>
+      <div class="seg-group" role="group" aria-label="Vista">${VIEWS.map(([y, l]) => `<button data-vview="${y}" aria-pressed="false">${l}</button>`).join("")}</div>
+      <button class="btn sm" id="vxSpin" aria-pressed="false" title="Girar solo (G)">Girar solo</button>
+      <button class="btn sm" id="vxReset" title="Volver al encuadre inicial (R o doble clic)">Centrar</button>
+      <button class="btn sm" id="vxCopy" title="Copiar la imagen al portapapeles">Copiar imagen</button>
+      <button class="btn sm" id="vxSave" title="Guardar la imagen como PNG con fondo transparente">Guardar PNG</button>
+      <button class="btn sm" data-close>Cerrar</button>
+    </div>
+  </div>
+  <div class="vx-main${human ? "" : " noframes"}">
+    ${human ? `<nav class="vx-frames" aria-label="Encuadres">${ZONES.map(([z, l], i) => `<button data-vzone="${z}" aria-pressed="${i === 0}"><span>${l}</span><kbd>${i + 1}</kbd></button>`).join("")}</nav>` : ""}
+    <div class="v3wrap vx-stage scene-${VP.scene}" id="v3wrap">
+      <canvas id="v3c" aria-label="Vista 3D de ${esc(title)}. Flechas para girar."></canvas>
+      <div class="v3msg" id="v3msg">Cargando…</div>
+      <div class="v3hint simple">Arrastrá para girar · rueda para acercar · doble clic para centrar</div>
+      <div class="v3hint adv">Arrastrar: girar · Clic derecho o Mayús: mover · Rueda: acercar · 1–5 encuadres · R centrar · G girar solo</div>
+      <div class="vx-angle adv" id="vxAngle" aria-hidden="true"></div>
+    </div>
+    <aside class="vx-side">
+      ${sideExtra}
+      <section class="vx-sec"><h3>Escena</h3>
+        <div class="seg-group vx-full" role="group" aria-label="Escena">${Object.entries(SCENES).map(([k, s]) => `<button data-vscene="${k}" aria-pressed="${k === VP.scene}">${s.label}</button>`).join("")}</div>
+        <label class="vx-check"><input type="checkbox" id="vxFloor" ${VP.floor ? "checked" : ""}> Sombra en el piso</label>
+      </section>
+      <section class="vx-sec" id="vxWeight" hidden></section>
+    </aside>
+  </div>
+  <div class="vx-strip" id="vxStrip" role="group" aria-label="${esc(stripLabel)}">${strip}</div>
+</div>`;
+}
+
 let V3 = null;
+/** Abre el visor ampliado y conecta los controles comunes. Devuelve null si no hay WebGL 2. */
+function openShell(o) {
+  openModal(shellHTML(o), { kind: "v3x" });
+  const msg = t => { const el = $("#v3msg"); if (el) { el.textContent = t || ""; el.style.display = t ? "grid" : "none"; } };
+  V3?.dispose(); V3 = makeViewer($("#v3c"));
+  if (!V3) { msg("Esta computadora no puede mostrar 3D (WebGL 2 no está disponible)."); return { msg, v: null }; }
+  const v = V3, wrap = $("#v3wrap");
+  v.setScene(VP.scene); v.setFloor(VP.floor);
+  const mode = isSimple() && (VP.mode === "wire" || VP.mode === "texwire") ? "tex" : VP.mode;
+  v.setMode(mode);
+  const press = (sel, on) => $$(sel).forEach(b => b.setAttribute("aria-pressed", on(b)));
+  $$("[data-vmode]").forEach(b => b.onclick = () => { VP.mode = b.dataset.vmode; saveVP(); v.setMode(VP.mode); press("[data-vmode]", x => x.dataset.vmode === VP.mode); });
+  $$("[data-vscene]").forEach(b => b.onclick = () => {
+    VP.scene = b.dataset.vscene; saveVP(); v.setScene(VP.scene);
+    wrap.className = wrap.className.replace(/scene-\w+/, "scene-" + VP.scene);
+    press("[data-vscene]", x => x.dataset.vscene === VP.scene);
+  });
+  $("#vxFloor").onchange = e => { VP.floor = e.target.checked; saveVP(); v.setFloor(VP.floor); };
+  const zone = z => { v.zone(z); press("[data-vzone]", x => x.dataset.vzone === z); press("[data-vview]", () => false); };
+  $$("[data-vzone]").forEach(b => b.onclick = () => zone(b.dataset.vzone));
+  $$("[data-vview]").forEach(b => b.onclick = () => { v.view(+b.dataset.vview); press("[data-vview]", x => x === b); });
+  const spin = $("#vxSpin");
+  spin.onclick = () => { const on = spin.getAttribute("aria-pressed") !== "true"; spin.setAttribute("aria-pressed", on); v.setSpin(on); };
+  $("#vxReset").onclick = () => { v.reset(); press("[data-vzone]", x => x.dataset.vzone === "body"); press("[data-vview]", () => false); };
+  const shot = async () => { const b = await v.snapshot(); if (!b) throw new Error("No se pudo generar la imagen."); return b; };
+  $("#vxCopy").onclick = async () => {
+    try { await navigator.clipboard.write([new ClipboardItem({ "image/png": shot() })]); toast("Imagen copiada al portapapeles"); }
+    catch (e) { toast("No se pudo copiar la imagen: " + (e.message || e)); }
+  };
+  $("#vxSave").onclick = async () => {
+    try {
+      const url = URL.createObjectURL(await shot()), a = document.createElement("a");
+      a.href = url; a.download = (o.title || "modshelf").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 80) + ".png";
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast("Imagen guardada en tu carpeta Descargas");
+    } catch (e) { toast("No se pudo guardar la imagen: " + (e.message || e)); }
+  };
+  const ang = $("#vxAngle");
+  if (ang) v.onDraw(st => { const deg = Math.round(((-st.yaw * 180 / Math.PI) % 360 + 540) % 360 - 180); ang.textContent = deg === 0 ? "Frente" : `${deg > 0 ? "Derecha" : "Izquierda"} ${Math.abs(deg)}°`; });
+  $("#modal").onkeydown = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    const k = e.key.toLowerCase();
+    if (/^[1-5]$/.test(k) && $(`[data-vzone="${ZONES[+k - 1][0]}"]`)) { e.preventDefault(); zone(ZONES[+k - 1][0]); }
+    else if (k === "r") { e.preventDefault(); $("#vxReset").click(); }
+    else if (k === "g") { e.preventDefault(); spin.click(); }
+    else if (k === "pagedown" || k === "pageup") { const st = $("#vxStrip"); const btn = st && st.querySelector(k === "pagedown" ? "[data-vnext]" : "[data-vprev]"); if (btn) { e.preventDefault(); btn.click(); } }
+  };
+  return { msg, v };
+}
+
+function showWeight({ tris, verts, meshes, bodyType, kind = "prenda", texPx }) {
+  const el = $("#vxWeight"); if (!el) return;
+  const w = weightOf(tris, bodyType), f = n => Math.round(n).toLocaleString("es-AR");
+  const nounA = kind === "prenda" ? "una prenda" : kind === "objeto" ? "un objeto" : "un atuendo";
+  el.hidden = false;
+  el.innerHTML = `<h3>Peso del modelo</h3>
+   <p class="vx-w-q simple">¿Hace lento el juego? <b>${w.lvl === 2 ? "Puede ser" : "No"}</b>, es ${nounA} ${kind === "prenda" || w.lvl === 1 ? w.word : w.word.replace(/a$/, "o")}.</p>
+   <div class="vx-bar" role="img" aria-label="Peso: ${w.word}"><span class="lvl${w.lvl}" style="width:${w.pct.toFixed(0)}%"></span></div>
+   <div class="vx-bar-l"><span>Liviana</span><span>Normal</span><span>Pesada</span></div>
+   <dl class="vx-dl adv"><dt>Triángulos</dt><dd>${f(tris)}</dd><dt>Vértices</dt><dd>${f(verts)}</dd><dt>Mallas</dt><dd>${f(meshes)}</dd>${texPx ? `<dt>Textura (vista)</dt><dd>${texPx}</dd>` : ""}</dl>
+   <p class="vx-note adv">Referencia orientativa para este tipo de ${kind}. La vista muestra texturas de hasta 1024 px.</p>`;
+}
+
+/* ------------------------------ Prendas (CAS) ------------------------------ */
 export async function open3D(it) {
   const m = D.merges.get(it.merge), key = it.tgi.split(":").join("/");
-  openModal(`<div class="modal-h"><h2>${esc(it.short)}</h2><p>${esc(it.cat)}, ${esc(m.name)}</p></div>
-   <div class="modal-b"><div class="v3wrap" id="v3wrap"><canvas id="v3c" aria-label="Vista 3D de ${esc(it.short)}. Flechas para girar."></canvas><div class="v3msg" id="v3msg">Cargando la malla…</div><div class="v3hint">Arrastrá para girar, rueda para acercar, doble clic para centrar.</div></div>
-   <div class="swpick" id="v3sw" role="group" aria-label="Swatches" style="margin-top:10px"></div></div>
-   <div class="modal-f"><span class="muted" id="v3info" style="font-size:.9rem"></span><div class="r"><button class="btn" id="v3body" aria-pressed="true">Ocultar cuerpo</button><button class="btn" id="v3bg">Fondo claro</button><button class="btn" data-close>Cerrar</button></div></div>`, { wide: true, kind: "v3" });
-  const msg = t => { const el = $("#v3msg"); if (el) { el.textContent = t || ""; el.style.display = t ? "grid" : "none"; } };
-  V3?.dispose(); V3 = makeViewer($("#v3c"));
-  if (!V3) { msg("Esta computadora no puede mostrar 3D (WebGL 2 no está disponible)."); return; }
-  $("#v3bg").onclick = () => { const w = $("#v3wrap"); w.classList.toggle("light"); $("#v3bg").textContent = w.classList.contains("light") ? "Fondo oscuro" : "Fondo claro"; };
+  const side = `<section class="vx-sec" id="vxBody"><h3>Maniquí</h3>
+     <label class="vx-check"><input type="checkbox" id="vxShowBody" checked> Mostrar el cuerpo</label>
+     <div class="vx-gender" id="vxGender" hidden><span class="muted">Cuerpo</span><div class="seg-group" role="group" aria-label="Cuerpo"><button data-vset="yf" aria-pressed="true">Mujer</button><button data-vset="ym" aria-pressed="false">Hombre</button></div></div>
+     <div class="vx-skins" role="group" aria-label="Tono de piel"><span class="muted">Tono de piel</span><div>${SKINS.map((s, i) => `<button data-vskin="${i}" aria-pressed="${i === VP.skin}" title="${s.label}" aria-label="Piel ${s.label}" style="background:rgb(${s.c.map(x => Math.round(x * 255)).join(",")})"></button>`).join("")}</div></div>
+   </section>
+   <section class="vx-sec adv" id="vxMesh"><h3>Malla y texturas</h3>
+     <div class="vx-row"><span class="muted">Nivel de detalle</span><div class="seg-group" role="group" aria-label="Nivel de detalle" id="vxLod"><button aria-pressed="true" data-vlod="0">LOD 0</button></div></div>
+     <div class="vx-row"><span class="muted">Canal</span><div class="seg-group" role="group" aria-label="Canal de textura"><button data-vch="tex" aria-pressed="true">Color</button><button data-vch="ntex" aria-pressed="false" disabled>Relieve</button><button data-vch="stex" aria-pressed="false" disabled>Brillo</button></div></div>
+     <p class="vx-note" id="vxLodNote">El nivel 0 es el que se ve de cerca en el juego.</p>
+   </section>`;
+  const strip = `<button class="btn sm vx-arrow" data-vprev aria-label="Color anterior (Re Pág)">‹</button><div class="vx-sw" id="vxSw"></div><button class="btn sm vx-arrow" data-vnext aria-label="Color siguiente (Av Pág)">›</button><span class="vx-swname" id="vxSwName"></span>`;
+  const { msg, v } = openShell({ title: it.short, sub: it.cat, file: m.name, human: true, sideExtra: side, strip });
+  if (!v) return;
   let sw = [], info = {};
   try { info = await c3get(`/swatches/${it.p}/${key}`, "json"); sw = info.swatches; } catch { sw = [{ key }]; }
-  const ag = info.ageGender || 0, set = ag & 0x78 ? (ag & 0x1000 && !(ag & 0x2000) ? "ym" : "yf") : ag & 0x04 ? "cu" : ag & 0x02 ? "pu" : ag & 0x80 ? "iu" : null;
+  const ag = info.ageGender || 0, adult = !!(ag & 0x78), both = (ag & 0x1000) && (ag & 0x2000);
+  let set = adult ? (ag & 0x1000 && !(ag & 0x2000) ? "ym" : "yf") : ag & 0x04 ? "cu" : ag & 0x02 ? "pu" : ag & 0x80 ? "iu" : null;
   const skip = { 3: ["head"], 5: ["top", "bottom"], 6: ["top"], 7: ["bottom"], 8: ["shoes"] }[info.bodyType] || [];
-  const bodyBtn = $("#v3body");
-  if (!set) { bodyBtn.disabled = true; bodyBtn.title = "No hay cuerpo base para esta edad"; }
-  else Promise.all(["head", "top", "bottom", "shoes"].filter(s => !skip.includes(s)).map(s => c3get(`/base/${set}/${s}`).then(parseMeshes).catch(() => []))).then(parts => {
-    const list = parts.flat(); if (!V3) return;
-    if (!list.length) { bodyBtn.disabled = true; bodyBtn.title = "No se encontró el juego instalado"; return; }
-    V3.setBase(list);
-  });
-  bodyBtn.onclick = () => { const on = bodyBtn.getAttribute("aria-pressed") !== "true"; bodyBtn.setAttribute("aria-pressed", on); bodyBtn.textContent = on ? "Ocultar cuerpo" : "Mostrar cuerpo"; V3?.showBase(on); };
+  const onSkin = [5, 6, 7, 8].includes(info.bodyType);
+  const showBody = $("#vxShowBody");
+  v.setSkinColor(SKINS[VP.skin]?.c || SKINS[2].c);
+  const loadBase = () => {
+    v.setZones(zoneSet(set));
+    if (!set) { showBody.disabled = true; showBody.parentElement.title = "No hay cuerpo base para esta edad"; return; }
+    Promise.all(["head", "top", "bottom", "shoes"].filter(s => !skip.includes(s)).map(s => c3get(`/base/${set}/${s}`).then(parseMeshes).catch(() => []))).then(parts => {
+      const list = parts.flat(); if (V3 !== v) return;
+      if (!list.length) { showBody.disabled = true; showBody.parentElement.title = "No se encontró el juego instalado"; return; }
+      v.setBase(list);
+    });
+  };
+  loadBase();
+  if (adult && both) {
+    $("#vxGender").hidden = false;
+    $$("[data-vset]").forEach(b => b.onclick = () => { set = b.dataset.vset; $$("[data-vset]").forEach(x => x.setAttribute("aria-pressed", x === b)); loadBase(); });
+  }
+  showBody.onchange = () => v.showBase(showBody.checked);
+  $$("[data-vskin]").forEach(b => b.onclick = () => { VP.skin = +b.dataset.vskin; saveVP(); v.setSkinColor(SKINS[VP.skin].c); $$("[data-vskin]").forEach(x => x.setAttribute("aria-pressed", x === b)); });
+
+  let lod = 0, channel = "tex", cur = 0, first = true;
   const meshCache = new Map(); let token = 0;
+  const loadTex = async (k, my) => {
+    try { const img = await c3image(`/${channel}/${it.p}/${k}`); if (my === token && V3 === v) { v.setTexture(img); return img; } }
+    catch (e) { if (my === token && V3 === v) { v.setTexture(null); if (channel !== "tex") toast(e.message); } }
+    return null;
+  };
   const show = async i => {
-    const my = ++token, k = sw[i].key;
-    $$("#v3sw button").forEach((b, j) => b.classList.toggle("on", j === i));
-    msg("Cargando la malla…");
+    const my = ++token, k = sw[i].key; cur = i;
+    $$("#vxSw button").forEach((b, j) => { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
+    const nm = sw.length > 1 ? `${colorName(sw[i].color)} · ${i + 1} de ${sw.length}` : "Un solo color";
+    $("#vxSwName").textContent = nm;
+    msg(first ? "Cargando la malla…" : "");
     try {
-      let ms = meshCache.get(k);
-      if (!ms) { ms = parseMeshes(await c3get(`/mesh/${it.p}/${k}`)); meshCache.set(k, ms); }
-      if (my !== token || !V3) return;
-      const s = V3.setMeshes(ms, [5, 6, 7, 8].includes(info.bodyType)); msg("");
-      $("#v3info").textContent = `${s.verts.toLocaleString("es")} vértices, ${s.tris.toLocaleString("es")} triángulos${sw.length > 1 ? `, swatch ${i + 1} de ${sw.length}` : ""}`;
-      try { const img = await c3image(`/tex/${it.p}/${k}`); if (my === token && V3) V3.setTexture(img); }
-      catch (e) { if (my === token && V3) { V3.setTexture(null); $("#v3info").textContent += `. ${e.message}`; } }
+      const ck = `${k}|${lod}`;
+      let ms = meshCache.get(ck);
+      if (!ms) { ms = parseMeshes(await c3get(`/mesh/${it.p}/${k}${lod ? "/" + lod.toString(16) : ""}`)); meshCache.set(ck, ms); }
+      if (my !== token || V3 !== v) return;
+      const s = v.setMeshes(ms, onSkin, !first); first = false; msg("");
+      const img = await loadTex(k, my);
+      if (my !== token) return;
+      showWeight({ ...s, bodyType: info.bodyType, kind: "prenda", texPx: img ? `${img.naturalWidth}×${img.naturalHeight} px` : "" });
     } catch (e) { if (my === token) msg(e.message); }
   };
-  $("#v3sw").innerHTML = sw.length > 1 ? sw.map((s, i) => `<button style="background:${s.color || "#64748B"}" aria-label="Swatch ${i + 1}" title="Swatch ${i + 1} de ${sw.length}"></button>`).join("") : "";
-  $$("#v3sw button").forEach((b, i) => b.onclick = () => show(i));
+  const one = sw.length <= 1;
+  $("#vxSw").innerHTML = one ? "" : sw.map((s, i) => `<button style="background:${s.color || "#64748B"}" aria-label="${esc(colorName(s.color))}, color ${i + 1} de ${sw.length}" title="${esc(colorName(s.color))}" aria-pressed="false"></button>`).join("");
+  $$("#vxSw button").forEach((b, i) => b.onclick = () => show(i));
+  $$("[data-vprev],[data-vnext]").forEach(b => { b.disabled = one; b.onclick = () => show((cur + (b.hasAttribute("data-vnext") ? 1 : -1) + sw.length) % sw.length); });
   show(Math.max(0, sw.findIndex(s => s.key === key)));
+  // Niveles de detalle y canales disponibles (modo avanzado).
+  c3get(`/lods/${it.p}/${key}`, "json").then(x => {
+    if (V3 !== v) return;
+    const lods = x.lods && x.lods.length ? x.lods : [0];
+    $("#vxLod").innerHTML = lods.map(l => `<button data-vlod="${l}" aria-pressed="${l === lod}">LOD ${l}</button>`).join("");
+    $$("[data-vlod]").forEach(b => b.onclick = () => { lod = +b.dataset.vlod; $$("[data-vlod]").forEach(y => y.setAttribute("aria-pressed", y === b)); $("#vxLodNote").textContent = lod === 0 ? "El nivel 0 es el que se ve de cerca en el juego." : "Los niveles más altos se usan cuando el Sim está lejos de la cámara."; show(cur); });
+    const ch = { ntex: x.normal, stex: x.specular };
+    $$("[data-vch]").forEach(b => {
+      if (b.dataset.vch !== "tex") { b.disabled = !ch[b.dataset.vch]; if (b.disabled) b.title = "Esta prenda no trae esa textura"; }
+      b.onclick = () => { channel = b.dataset.vch; v.setRaw(channel !== "tex"); $$("[data-vch]").forEach(y => y.setAttribute("aria-pressed", y === b)); loadTex(sw[cur].key, token); };
+    });
+  }).catch(() => {});
 }
+
+/* ------------------------------ Objetos (Construir y comprar) ------------------------------ */
 export async function open3DObject(it) {
   const m = D.merges.get(it.merge);
-  openModal(`<div class="modal-h"><h2>${esc(it.short)}</h2><p>${esc(it.cat)}, ${esc(m.name)}</p></div>
-   <div class="modal-b"><div class="v3wrap" id="v3wrap"><canvas id="v3c" aria-label="Vista 3D de ${esc(it.short)}. Flechas para girar."></canvas><div class="v3msg" id="v3msg">Cargando el modelo…</div><div class="v3hint">Arrastrá para girar, rueda para acercar, doble clic para centrar.</div></div>
-   <div id="v3st" role="group" aria-label="Estado del objeto" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"></div><div class="swpick obj" id="v3sw" role="group" aria-label="Colores"></div></div>
-   <div class="modal-f"><span class="muted" id="v3info" style="font-size:.9rem"></span><div class="r"><button class="btn" id="v3bg">Fondo claro</button><button class="btn" data-close>Cerrar</button></div></div>`, { wide: true, kind: "v3" });
-  const msg = t => { const el = $("#v3msg"); if (el) { el.textContent = t || ""; el.style.display = t ? "grid" : "none"; } };
-  V3?.dispose(); V3 = makeViewer($("#v3c"));
-  if (!V3) { msg("Esta computadora no puede mostrar 3D (WebGL 2 no está disponible)."); return; }
-  $("#v3bg").onclick = () => { const w = $("#v3wrap"); w.classList.toggle("light"); $("#v3bg").textContent = w.classList.contains("light") ? "Fondo oscuro" : "Fondo claro"; };
+  const side = `<section class="vx-sec" id="vxStates" hidden><h3>Estado</h3><div id="v3st" class="vx-states" role="group" aria-label="Estado del objeto"></div></section>`;
+  const strip = `<div class="swpick obj vx-sw" id="v3sw" role="group" aria-label="Colores"></div><span class="vx-swname" id="vxSwName"></span>`;
+  const { msg, v } = openShell({ title: it.short, sub: it.cat, file: m.name, human: false, sideExtra: side, strip });
+  if (!v) return;
   let token = 0, first = true, cur = it.tgi, state = "00000000";
   const show = async tgi => {
     const my = ++token, key = tgi.split(":").join("/"); cur = tgi;
     $$("#v3sw button").forEach(b => b.classList.toggle("on", b.dataset.k === tgi));
-    msg("Cargando el modelo…");
+    msg(first ? "Cargando el modelo…" : "");
     let ms; try { ms = parseMeshes(await c3get(`/obj/${it.p}/${key}`)); } catch (e) { if (my === token) msg(e.message); return; }
     const imgs = await Promise.all(ms.map((_, i) => c3image(`/otex${i}/${it.p}/${key}/${state}`).catch(() => null)));
-    if (my !== token || !V3) return;
-    V3.clearParts(); let tris = 0, glass = 0;
-    ms.forEach((mm, i) => { const b = !!imgs[i] && isTranslucent(imgs[i]); glass += b; tris += V3.addPart([mm], imgs[i], false, false, b); });
-    if (first) { V3.fit(); first = false; } msg("");
-    const noTex = imgs.filter(x => !x).length, n = $$("#v3sw button").length;
-    $("#v3info").textContent = `${plural(ms.length, "malla", "mallas")}, ${Math.round(tris).toLocaleString("es")} triángulos${glass ? `, ${glass} translúcida${glass > 1 ? "s" : ""}` : ""}${noTex ? `, ${noTex} sin textura` : ""}${n > 1 ? `. ${n} colores` : ""}.`;
+    if (my !== token || V3 !== v) return;
+    v.clearParts(); let tris = 0, glass = 0;
+    ms.forEach((mm, i) => { const b = !!imgs[i] && isTranslucent(imgs[i]); glass += b; tris += v.addPart([mm], imgs[i], false, false, b); });
+    if (first) { v.fit(); first = false; } msg("");
+    const verts = ms.reduce((a, x) => a + x.pos.length / 3, 0), n = $$("#v3sw button").length, idx = $$("#v3sw button").findIndex(b => b.dataset.k === tgi);
+    showWeight({ tris, verts, meshes: ms.length, bodyType: -1, kind: "objeto" });
+    const noTex = imgs.filter(x => !x).length;
+    $("#vxSwName").textContent = [n > 1 ? `Color ${idx + 1} de ${n}` : "Un solo color", glass ? `${glass} parte${glass > 1 ? "s" : ""} translúcida${glass > 1 ? "s" : ""}` : "", noTex ? `${noTex} sin textura` : ""].filter(Boolean).join(" · ");
   };
   show(it.tgi);
   c3get(`/ost/${it.p}/${it.tgi.split(":").join("/")}`, "json").then(list => {
     const el = $("#v3st"); if (!el || list.length < 2) return;
+    $("#vxStates").hidden = false;
     const unnamed = x => /^Estado \d+$/.test(x.name), named = list.filter(x => !unnamed(x)), rest = list.filter(unnamed);
-    el.innerHTML = `<span class="muted" style="font-size:.9rem;margin-right:4px">Estado</span>` + named.map(x => `<button class="btn sm${x.state === state ? " primary" : ""}" data-st="${x.state}" aria-pressed="${x.state === state}">${esc(x.name)}</button>`).join("")
-      + (rest.length ? `<select class="select" id="v3stx" aria-label="Otros estados" style="height:27px"><option value="">Otros estados (${rest.length})</option>${rest.map(x => `<option value="${x.state}">${esc(x.name)}</option>`).join("")}</select>` : "");
+    el.innerHTML = named.map(x => `<button class="btn sm${x.state === state ? " primary" : ""}" data-st="${x.state}" aria-pressed="${x.state === state}">${esc(x.name)}</button>`).join("")
+      + (rest.length ? `<select class="select" id="v3stx" aria-label="Otros estados"><option value="">Otros estados (${rest.length})</option>${rest.map(x => `<option value="${x.state}">${esc(x.name)}</option>`).join("")}</select>` : "");
     const sx = $("#v3stx");
     const pick = st => { state = st; $$("[data-st]", el).forEach(x => { x.classList.toggle("primary", x.dataset.st === st); x.setAttribute("aria-pressed", x.dataset.st === st); }); if (sx && !rest.some(x => x.state === st)) sx.value = ""; show(cur); };
     $$("[data-st]", el).forEach(b => b.onclick = () => pick(b.dataset.st));
@@ -268,46 +568,49 @@ export async function open3DObject(it) {
   }).catch(() => {});
   try {
     const keys = await c3get(`/osw/${it.p}/${it.tgi.split(":").join("/")}`, "json");
-    if (keys.length > 1 && V3) {
+    if (keys.length > 1 && V3 === v) {
       const byKey = new Map(m.items.map(id => D.items.get(id)).filter(Boolean).map(x => [x.tgi, x]));
       $("#v3sw").innerHTML = keys.map((k, i) => {
         const x = byKey.get(k), t = x && x.thumb ? thumbUrl(`${x.p}/${x.thumb}`) : "";
         return `<button data-k="${k}" class="${k === it.tgi ? "on" : ""}" style="${t ? `background-image:url('${t}')` : ""}" aria-label="Color ${i + 1}" title="${esc(x ? x.short : "Color " + (i + 1))}">${t ? "" : i + 1}</button>`;
       }).join("");
       $$("#v3sw button").forEach(b => b.onclick = () => show(b.dataset.k));
+      const idx = keys.indexOf(cur); if (idx >= 0) $("#vxSwName").textContent = `Color ${idx + 1} de ${keys.length}`;
     }
   } catch {}
 }
 
+/* ------------------------------ Sims del Tray ------------------------------ */
 const OUTFIT_CAT = ["Diario", "Formal", "Deportivo", "Para dormir", "Fiesta", "Baño", "Profesión", "Situación", "Especial", "Natación", "Calor", "Frío"];
 export async function open3DSim(k, si, outfit) {
   const e = store.TR.entries[k], simName = e.sims[si] || "Sim";
-  openModal(`<div class="modal-h"><h2>${esc(simName)}</h2><p>${esc(e.name)}</p></div>
-   <div class="modal-b"><div class="v3wrap" id="v3wrap"><canvas id="v3c" aria-label="Vista 3D de ${esc(simName)}. Flechas para girar."></canvas><div class="v3msg" id="v3msg">Buscando las partes del atuendo…</div><div class="v3hint">Arrastrá para girar, rueda para acercar, doble clic para centrar.</div></div>
-   <div id="v3out" role="group" aria-label="Atuendos" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"></div></div>
-   <div class="modal-f"><span class="muted" id="v3info" style="font-size:.9rem"></span><div class="r"><button class="btn" id="v3bg">Fondo claro</button><button class="btn" data-close>Cerrar</button></div></div>`, { wide: true, kind: "v3" });
-  const msg = t => { const el = $("#v3msg"); if (el) { el.textContent = t || ""; el.style.display = t ? "grid" : "none"; } };
-  V3?.dispose(); V3 = makeViewer($("#v3c"));
-  if (!V3) { msg("Esta computadora no puede mostrar 3D (WebGL 2 no está disponible)."); return; }
-  $("#v3bg").onclick = () => { const w = $("#v3wrap"); w.classList.toggle("light"); $("#v3bg").textContent = w.classList.contains("light") ? "Fondo oscuro" : "Fondo claro"; };
+  const side = `<section class="vx-sec" id="vxSimInfo"><h3>Sobre este Sim</h3><p class="vx-note" id="v3info">Buscando las partes del atuendo…</p></section>`;
+  const strip = `<span class="muted vx-strip-l">Atuendo</span><div id="v3out" class="vx-outfits" role="group" aria-label="Atuendos"></div>`;
+  const { msg, v } = openShell({ title: simName, sub: e.name, human: true, sideExtra: side, strip, stripLabel: "Atuendos" });
+  if (!v) return;
+  msg("Buscando las partes del atuendo…");
   let o; try { o = await TAURI.core.invoke("sim_outfit", { id: e.id, sim: si, outfit: outfit ?? null }); } catch (err) { msg(String(err)); return; }
   $("#v3out").innerHTML = o.outfits.map((c, i) => `<button class="btn sm ${i === o.outfit ? "primary" : ""}" data-out="${i}" aria-pressed="${i === o.outfit}">${OUTFIT_CAT[c] || "Atuendo " + (i + 1)}</button>`).join("");
   $$("[data-out]").forEach(b => b.onclick = () => open3DSim(k, si, +b.dataset.out));
+  v.setZones(zoneSet(o.rig));
   msg(`Cargando ${plural(o.parts.length, "parte", "partes")}…`);
   let skinOk = null;
-  const skinP = c3image(`/skin/${e.id}/${si}/${o.outfit}`).then(img => { skinOk = true; V3?.setSkin(img); }).catch(err => { skinOk = err.message; });
-  let shown = 0, tris = 0, fromMods = 0;
+  const skinP = c3image(`/skin/${e.id}/${si}/${o.outfit}`).then(img => { skinOk = true; if (V3 === v) v.setSkin(img); }).catch(err => { skinOk = err.message; });
+  let shown = 0, tris = 0, verts = 0, meshes = 0, fromMods = 0;
   const missing = o.parts.filter(p => p.source === "missing").length;
   await Promise.all(o.parts.filter(p => p.source !== "missing").map(async p => {
     const base = (o.rig ? `/pose/${o.rig}/${o.shape}` : "") + (p.source === "mods" ? `/mesh/${p.p}/${p.key}` : `/gmesh/${p.instance}`);
     const tex = p.source === "mods" ? `/tex/${p.p}/${p.key}` : `/gtex/${p.instance}`;
     let ms; try { ms = parseMeshes(await c3get(base)); } catch { return; }
     let img = null; if (!p.skin) { try { img = await c3image(tex); } catch {} }
-    if (!V3) return;
-    tris += V3.addPart(ms, img, p.skin, [5, 6, 7, 8].includes(p.bodyType));
+    if (V3 !== v) return;
+    tris += v.addPart(ms, img, p.skin, [5, 6, 7, 8].includes(p.bodyType));
+    verts += ms.reduce((a, x) => a + x.pos.length / 3, 0); meshes += ms.length;
     shown++; if (p.source === "mods") fromMods++; msg("");
   }));
-  await skinP; if (!V3) return;
-  V3.fit(); msg(shown ? "" : "No se encontró ninguna malla para este atuendo.");
-  $("#v3info").textContent = `${plural(shown, "parte", "partes")} (${fromMods} de tu CC), ${Math.round(tris).toLocaleString("es")} triángulos${missing ? `. ${plural(missing, "parte no está", "partes no están")} ni en Mods ni en el juego` : ""}${skinOk === true ? ". Piel con su tono, maquillaje y tatuajes" : `. Piel con color parejo (${skinOk})`}. Forma de cara y cuerpo: ${o.shaped} de ${plural(o.modifiers, "ajuste", "ajustes")}${o.shaped < o.modifiers ? " (el resto usa mapas de deformación, que todavía no se aplican)" : ""}.`;
+  await skinP; if (V3 !== v) return;
+  v.fit(); msg(shown ? "" : "No se encontró ninguna malla para este atuendo.");
+  showWeight({ tris, verts, meshes, bodyType: -2, kind: "atuendo" });
+  const w = $("#vxWeight"); if (w) w.querySelector("h3").textContent = "Peso del atuendo";
+  $("#v3info").textContent = `${plural(shown, "parte", "partes")} (${fromMods} de tu CC)${missing ? `. ${plural(missing, "parte no está", "partes no están")} ni en Mods ni en el juego` : ""}${skinOk === true ? ". Piel con su tono, maquillaje y tatuajes" : `. Piel con color parejo (${skinOk})`}. Forma de cara y cuerpo: ${o.shaped} de ${plural(o.modifiers, "ajuste", "ajustes")}${o.shaped < o.modifiers ? " (el resto todavía no se aplica)" : ""}.`;
 }

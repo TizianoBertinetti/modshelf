@@ -8,6 +8,7 @@ pub mod edit;
 pub mod install;
 mod index;
 pub mod names;
+pub mod organize;
 pub mod tray;
 
 use std::collections::{BTreeMap, HashMap};
@@ -335,6 +336,19 @@ pub fn update_files(lib: &mut Library, rels: &[String]) {
     }
     lib.conflicts = find_conflicts(&lib.packages);
     lib.reindexed = rels.len();
+}
+
+/// Después de mover archivos dentro de Mods (mismo contenido, otra ruta): cambia las rutas
+/// sin volver a leerlos y recalcula los conflictos (los índices de archivo cambian).
+pub fn rename_files(lib: &mut Library, moves: &[organize::Move]) {
+    let map: HashMap<String, &str> = moves.iter().map(|m| (m.from.to_ascii_lowercase(), m.to.as_str())).collect();
+    for p in &mut lib.packages {
+        if let Some(to) = map.get(&p.rel.to_ascii_lowercase()) {
+            p.rel = (*to).to_string();
+        }
+    }
+    lib.packages.sort_by(|a, b| rel_key(&a.rel).cmp(&rel_key(&b.rel)));
+    lib.conflicts = find_conflicts(&lib.packages);
 }
 
 /// Archivos a los que les falta leer los ítems: `(ruta relativa, tamaño, fecha)`, de menor a

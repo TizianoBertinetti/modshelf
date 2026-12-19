@@ -7,8 +7,8 @@ use tauri::State;
 
 use crate::error::{blocking, lock, AppResult};
 use crate::state::{
-    app_dir, cf_key, ensure_game_closed, folder_tag, load_settings, save_settings, sims_dir,
-    start_thumb_sync, AppState,
+    app_dir, cf_key, default_mods, ensure_game_closed, folder_tag, load_settings, save_settings,
+    sims_dir, start_thumb_sync, validate_mods_dir, AppState,
 };
 use crate::{thumbs, win32};
 
@@ -27,6 +27,10 @@ pub struct SettingsDto {
     pub curseforge: bool,
     /// El usuario pegó una clave propia.
     pub curseforge_own: bool,
+    /// La carpeta Mods se eligió a mano en Ajustes.
+    pub mods_custom: bool,
+    /// La carpeta Mods viene de `MODSHELF_MODS` (pruebas): elegir otra no tiene efecto.
+    pub mods_env: bool,
 }
 
 #[tauri::command]
@@ -49,6 +53,8 @@ pub fn get_settings(state: State<'_, AppState>) -> SettingsDto {
         copying: lock(&state.thumb_job).is_ok_and(|g| g.is_some()),
         curseforge: cf_key().is_ok(),
         curseforge_own: !settings.curseforge_key.is_empty(),
+        mods_custom: !settings.mods_dir.is_empty(),
+        mods_env: std::env::var_os("MODSHELF_MODS").is_some(),
     }
 }
 
@@ -116,4 +122,34 @@ pub fn clear_thumb_cache(state: State<'_, AppState>) -> AppResult<u64> {
         std::fs::remove_file(&path)?;
     }
     Ok(size)
+}
+
+/// Cambia la carpeta Mods (`None`: volver a buscarla sola en Documentos). Suelta la biblioteca
+/// actual; la interfaz vuelve a leer la carpeta nueva. Devuelve la ruta que queda en uso.
+#[tauri::command]
+pub fn set_mods_dir(state: State<'_, AppState>, path: Option<String>) -> AppResult<String> {
+    if std::env::var_os("MODSHELF_MODS").is_some() {
+        return Err("Modshelf se abrió con MODSHELF_MODS: cerralo y abrilo sin esa variable para elegir otra carpeta.".into());
+    }
+    let chosen = match path.as_deref() {
+        Some(p) => Some(validate_mods_dir(p)?),
+        None => None,
+    };
+    let mut s = load_settings();
+    s.mods_dir = chosen.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+    save_settings(&s)?;
+    let next = default_mods().ok_or("No se encontró la carpeta Mods de Los Sims 4 en Documentos.")?;
+    if let Some(job) = lock(&state.details)?.take() {
+        job.cancel.store(true, Ordering::Relaxed);
+    }
+    if let Some(job) = lock(&state.thumb_job)?.take() {
+        job.store(true, Ordering::Relaxed);
+    }
+    *lock(&state.thumbs)? = None;
+    lock(&state.open)?.clear();
+    lock(&state.staged)?.clear();
+    *lock(&state.organize_plan)? = None;
+    *lock(&state.library)? = None;
+    *lock(&state.mods)? = Some(next.clone());
+    Ok(next.display().to_string())
 }

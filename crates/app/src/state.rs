@@ -33,6 +33,8 @@ pub struct AppState {
     pub thumbs: Mutex<Option<thumbs::ThumbStore>>,
     /// Para cortar la copia de miniaturas en curso.
     pub thumb_job: Mutex<Option<Arc<AtomicBool>>>,
+    /// Último orden sugerido para la carpeta Mods (se aplica tal cual).
+    pub organize_plan: Mutex<Option<Vec<s4core::organize::Move>>>,
 }
 
 #[derive(Serialize, serde::Deserialize, Default, Clone)]
@@ -42,6 +44,8 @@ pub struct Settings {
     pub thumbs_on_ssd: bool,
     /// Clave de la API de CurseForge que pegó el usuario (nunca vuelve a la pantalla).
     pub curseforge_key: String,
+    /// Carpeta Mods elegida a mano (vacía: la de Documentos).
+    pub mods_dir: String,
 }
 
 pub fn settings_path() -> Option<PathBuf> {
@@ -113,16 +117,40 @@ impl WorkerPool {
     }
 }
 
-/// Carpeta Mods: la de Documentos, o la de `MODSHELF_MODS` (para pruebas con una copia).
+/// Carpeta Mods: la de `MODSHELF_MODS` (para pruebas con una copia), la elegida en Ajustes
+/// o la de Documentos.
 pub fn default_mods() -> Option<PathBuf> {
+    let chosen = load_settings().mods_dir;
     let p = match std::env::var_os("MODSHELF_MODS") {
         Some(dir) => PathBuf::from(dir),
+        None if !chosen.is_empty() && Path::new(&chosen).is_dir() => PathBuf::from(chosen),
         None => dirs::document_dir()?
             .join("Electronic Arts")
             .join("The Sims 4")
             .join("Mods"),
     };
     p.is_dir().then_some(p)
+}
+
+/// Valida una carpeta Mods elegida por el usuario: tiene que existir, llamarse «Mods», no ser
+/// un acceso directo (symlink o junction) y tener carpeta padre (ahí van Tray y las copias).
+pub fn validate_mods_dir(raw: &str) -> AppResult<PathBuf> {
+    let p = PathBuf::from(raw.trim());
+    let meta = std::fs::symlink_metadata(&p).map_err(|_| AppError::Message("Esa carpeta no existe.".into()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Elegí una carpeta común (no un acceso directo).".into());
+    }
+    let canon = p.canonicalize()?;
+    let s = canon.to_string_lossy();
+    let plain = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
+    let named_mods = plain
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("Mods"));
+    if !named_mods || plain.parent().and_then(Path::parent).is_none() {
+        return Err("Elegí la carpeta que se llama «Mods», dentro de la carpeta de Los Sims 4.".into());
+    }
+    Ok(plain)
 }
 
 /// Identifica la carpeta Mods en los nombres de archivo de la caché.

@@ -315,3 +315,263 @@ pub fn base_part(set: &str, slot: &str) -> Result<Vec<dbpf::Mesh>, String> {
     cache.insert(id, r.clone());
     r
 }
+
+// ---- Catálogo de prueba: la ropa del juego, para la pestaña Descargas ------------------
+
+/// Una prenda del juego (todas sus variantes de color). Solo lectura: nunca se copia a Mods.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GameItem {
+    pub title: String,
+    pub name: String,
+    pub body_type: i32,
+    pub age_gender: u32,
+    /// `Juego base` o el código del pack (`EP01`, `GP04`…).
+    pub pack: String,
+    /// Instancia de cada CASP (en hex) y su color principal (ARGB).
+    pub swatches: Vec<(String, u32)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CatalogCache {
+    version: u32,
+    signature: u64,
+    items: Vec<GameItem>,
+}
+
+const CATALOG_VERSION: u32 = 2;
+
+/// Nombre legible a partir del interno de EA: `cfAcc_EarringsEP01Hearts_GoldAqua` → `Earrings Hearts`.
+/// Se saltea el prefijo de edad y tipo, el código de pack y la variante de color.
+pub fn ea_title(raw: &str) -> String {
+    let parts: Vec<&str> = raw.split('_').filter(|p| !p.is_empty()).collect();
+    let core = match parts.len() {
+        0 => raw,
+        1 => parts[0],
+        _ => parts[1],
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = core.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let boundary = c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase())
+            || c.is_ascii_digit() && prev.is_some_and(|p| p.is_ascii_alphabetic() && !p.is_ascii_uppercase());
+        if boundary && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    // Fuera los códigos de pack (EP01, GP04, SP12, FP01) y los números sueltos.
+    let is_pack = |w: &str| {
+        let b = w.as_bytes();
+        b.len() >= 4 && matches!(&w[..2], "EP" | "GP" | "SP" | "FP") && w[2..].chars().all(|c| c.is_ascii_digit())
+    };
+    let mut out: Vec<String> = Vec::new();
+    for w in words {
+        let w = w.trim().to_string();
+        if w.is_empty() || is_pack(&w) || w.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        // `EP01Hearts` quedó junto: separa el código si está al principio.
+        let w = if w.len() > 4 && is_pack(&w[..4]) { w[4..].to_string() } else { w };
+        out.push(w);
+    }
+    if out.is_empty() {
+        s4core::names::display_name(raw)
+    } else {
+        out.join(" ")
+    }
+}
+
+/// Miniaturas de CAS del juego: instancia → (paquete de miniaturas, entrada).
+type ThumbIndex = (Vec<PathBuf>, HashMap<u64, (usize, IndexEntry)>);
+static THUMBS: Mutex<Option<Arc<ThumbIndex>>> = Mutex::new(None);
+static CATALOG: Mutex<Option<Arc<Vec<GameItem>>>> = Mutex::new(None);
+
+fn thumb_packages(dir: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![dir.join("Data").join("Client")];
+    folders.extend(pack_folders(dir));
+    let mut out = Vec::new();
+    for f in folders {
+        let mut here: Vec<PathBuf> = std::fs::read_dir(&f)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+                n.starts_with("thumbnails") && n.ends_with(".package")
+            })
+            .collect();
+        here.sort();
+        out.extend(here);
+    }
+    out
+}
+
+fn pack_folders(dir: &Path) -> Vec<PathBuf> {
+    let mut packs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            p.is_dir() && n.len() == 4 && ["EP", "GP", "SP", "FP"].iter().any(|x| n.starts_with(x)) && n[2..].chars().all(|c| c.is_ascii_digit())
+        })
+        .collect();
+    packs.sort();
+    packs
+}
+
+fn thumb_index() -> Result<Arc<ThumbIndex>, String> {
+    let mut g = THUMBS.lock().map_err(|_| "Error interno")?;
+    if let Some(t) = g.as_ref() {
+        return Ok(t.clone());
+    }
+    let dir = install_dir().ok_or("No se encontró la instalación de Los Sims 4.")?;
+    let packages = thumb_packages(&dir);
+    let mut map: HashMap<u64, (usize, IndexEntry)> = HashMap::new();
+    for (i, p) in packages.iter().enumerate() {
+        let Ok(pkg) = Package::open(p) else { continue };
+        for e in pkg.entries() {
+            if e.key.type_id == dbpf::CAS_THUMB_TYPE {
+                // La más grande (hay varios tamaños por instancia).
+                let better = map.get(&e.key.instance).is_none_or(|(_, old)| old.disk_size < e.disk_size);
+                if better {
+                    map.insert(e.key.instance, (i, e.clone()));
+                }
+            }
+        }
+    }
+    let t = Arc::new((packages, map));
+    *g = Some(t.clone());
+    Ok(t)
+}
+
+/// La miniatura de una prenda del juego por la instancia de su CASP.
+pub fn game_thumb(inst: u64) -> Option<Vec<u8>> {
+    let t = thumb_index().ok()?;
+    let (pkg, entry) = t.1.get(&inst)?.clone();
+    Package::open(&t.0[pkg]).ok()?.read(&entry).ok()
+}
+
+/// Firma de la instalación (cantidad, tamaño y fecha de los paquetes): si cambia, se rearma.
+fn install_signature(packages: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in packages {
+        p.hash(&mut h);
+        if let Ok(m) = std::fs::metadata(p) {
+            m.len().hash(&mut h);
+            m.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// La ropa del juego que aparece en el CAS (las partes con miniatura), agrupada por malla.
+/// La primera vez tarda (lee cada parte); después sale de la caché en disco.
+pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, String> {
+    if let Some(c) = CATALOG.lock().map_err(|_| "Error interno")?.as_ref() {
+        return Ok(c.clone());
+    }
+    let idx = game_index()?;
+    let signature = install_signature(&idx.packages);
+    let cache_file = cache_dir.map(|d| d.join("catalogo-juego.bin"));
+    if let Some(items) = cache_file
+        .as_ref()
+        .and_then(|f| std::fs::read(f).ok())
+        .and_then(|b| bincode::deserialize::<CatalogCache>(&b).ok())
+        .filter(|c| c.version == CATALOG_VERSION && c.signature == signature)
+        .map(|c| Arc::new(c.items))
+    {
+        *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
+        return Ok(items);
+    }
+    let thumbs = thumb_index()?;
+    let pack_of = |i: usize| {
+        idx.packages[i]
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|n| n.len() == 4 && !n.eq_ignore_ascii_case("Data"))
+            .map_or_else(|| "Juego base".to_string(), str::to_string)
+    };
+    // Por paquete y en orden de posición: lectura casi secuencial.
+    let mut todo: Vec<(usize, IndexEntry)> = idx
+        .casp
+        .iter()
+        .filter(|(inst, _)| thumbs.1.contains_key(inst))
+        .map(|(_, v)| v.clone())
+        .collect();
+    todo.sort_by_key(|(p, e)| (*p, e.offset));
+    let mut groups: HashMap<Vec<ResourceKey>, usize> = HashMap::new();
+    let mut items: Vec<GameItem> = Vec::new();
+    let mut cur: Option<(usize, Package)> = None;
+    for (pi, e) in todo {
+        if cur.as_ref().is_none_or(|c| c.0 != pi) {
+            let Ok(p) = Package::open(&idx.packages[pi]) else { continue };
+            cur = Some((pi, p));
+        }
+        let Some((_, pkg)) = cur.as_mut() else { continue };
+        let Some(part) = pkg.read(&e).ok().and_then(|d| dbpf::parse_casp(&d).ok()) else { continue };
+        let color = part.swatch_colors.first().copied().unwrap_or(0);
+        let inst = format!("{:016x}", e.key.instance);
+        let mut meshes = part.best_meshes();
+        meshes.sort();
+        meshes.dedup();
+        let gk = if meshes.is_empty() {
+            vec![ResourceKey::new(0, part.body_type as u32, e.key.instance)]
+        } else {
+            meshes
+        };
+        match groups.get(&gk) {
+            Some(&i) => {
+                items[i].age_gender |= part.age_gender;
+                items[i].swatches.push((inst, color));
+            }
+            None => {
+                groups.insert(gk, items.len());
+                items.push(GameItem {
+                    title: ea_title(&part.name),
+                    name: part.name,
+                    body_type: part.body_type,
+                    age_gender: part.age_gender,
+                    pack: pack_of(pi),
+                    swatches: vec![(inst, color)],
+                });
+            }
+        }
+    }
+    // Primero el juego base, después los packs en orden; dentro, por nombre.
+    items.sort_by(|a, b| (a.pack != "Juego base", &a.pack, &a.title).cmp(&(b.pack != "Juego base", &b.pack, &b.title)));
+    if let Some(f) = cache_file {
+        let c = CatalogCache { version: CATALOG_VERSION, signature, items };
+        if let Ok(b) = bincode::serialize(&c) {
+            let _ = std::fs::write(&f, b);
+        }
+        let items = Arc::new(c.items);
+        *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
+        return Ok(items);
+    }
+    let items = Arc::new(items);
+    *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
+    Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ea_title;
+
+    #[test]
+    fn ea_title_drops_prefix_pack_and_color() {
+        assert_eq!(ea_title("cfAcc_EarringsEP01Hearts_HeartsGoldAqua"), "Earrings Hearts");
+        assert_eq!(ea_title("yfBody_DressPleatedTop_Solid"), "Dress Pleated Top");
+        assert_eq!(ea_title("ymHair_EP01Mohawk"), "Mohawk");
+    }
+}

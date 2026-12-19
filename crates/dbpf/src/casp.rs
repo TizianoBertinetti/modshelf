@@ -48,10 +48,8 @@ pub struct CasLod {
 impl CasPart {
     /// Las mallas del nivel de detalle más alto (GEOM), en el orden de la lista.
     pub fn best_meshes(&self) -> Vec<ResourceKey> {
-        let best = self.lods.iter().min_by_key(|l| l.level);
-        let from_lod: Vec<ResourceKey> = best
-            .map(|l| l.keys.iter().filter_map(|&k| self.tgi_list.get(k as usize)).filter(|k| k.type_id == GEOM_TYPE).copied().collect())
-            .unwrap_or_default();
+        let best = self.lods.iter().map(|l| l.level).min();
+        let from_lod = best.map(|l| self.lod_meshes(l)).unwrap_or_default();
         if !from_lod.is_empty() {
             return from_lod;
         }
@@ -59,9 +57,42 @@ impl CasPart {
         self.tgi_list.iter().filter(|k| k.type_id == GEOM_TYPE).take(1).copied().collect()
     }
 
+    /// Las mallas (GEOM) de un nivel de detalle concreto; vacío si ese nivel no existe.
+    pub fn lod_meshes(&self, level: u8) -> Vec<ResourceKey> {
+        self.lods
+            .iter()
+            .filter(|l| l.level == level)
+            .flat_map(|l| l.keys.iter().filter_map(|&k| self.tgi_list.get(k as usize)))
+            .filter(|k| k.type_id == GEOM_TYPE)
+            .copied()
+            .collect()
+    }
+
+    /// Niveles de detalle que tienen al menos una malla, de más a menos detallado.
+    pub fn lod_levels(&self) -> Vec<u8> {
+        let mut v: Vec<u8> = self.lods.iter().map(|l| l.level).filter(|&l| !self.lod_meshes(l).is_empty()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     /// Textura principal (difusa), si se pudo leer cuál es.
     pub fn diffuse(&self) -> Option<ResourceKey> {
-        self.diffuse_key.and_then(|k| self.tgi_list.get(k as usize)).copied().filter(|k| k.instance != 0)
+        self.key_at(self.diffuse_key)
+    }
+
+    /// Textura de relieve (normal map), si se pudo leer cuál es.
+    pub fn normal(&self) -> Option<ResourceKey> {
+        self.key_at(self.normal_key)
+    }
+
+    /// Textura de brillo (specular), si se pudo leer cuál es.
+    pub fn specular(&self) -> Option<ResourceKey> {
+        self.key_at(self.specular_key)
+    }
+
+    fn key_at(&self, idx: Option<u8>) -> Option<ResourceKey> {
+        idx.and_then(|k| self.tgi_list.get(k as usize)).copied().filter(|k| k.instance != 0)
     }
 }
 
@@ -374,6 +405,32 @@ mod tests {
         assert_eq!(p.name, "Ab");
         assert_eq!(p.tgi_list, vec![ResourceKey::new(0x015A_1849, 0x8000_0000, 0x1122_3344_5566_7788)]);
         assert!(!p.fully_parsed);
+    }
+
+    #[test]
+    fn lod_levels_and_meshes_by_level() {
+        let geom = |i| ResourceKey::new(GEOM_TYPE, 0, i);
+        let mut d = Vec::new();
+        d.extend_from_slice(&0x1Bu32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.push(0);
+        let tgi = d.len();
+        d.push(0);
+        d[4..8].copy_from_slice(&((tgi - 8) as u32).to_le_bytes());
+        let mut p = parse_casp(&d).unwrap();
+        p.tgi_list = vec![geom(1), ResourceKey::new(0x00B2_D882, 0, 9), geom(2), geom(3)];
+        p.lods = vec![
+            CasLod { level: 2, keys: vec![3] },
+            CasLod { level: 0, keys: vec![0, 1] },
+            CasLod { level: 1, keys: vec![2] },
+            CasLod { level: 3, keys: vec![1] }, // solo una textura: no cuenta como nivel con malla
+        ];
+        assert_eq!(p.lod_levels(), vec![0, 1, 2]);
+        assert_eq!(p.best_meshes(), vec![geom(1)]);
+        assert_eq!(p.lod_meshes(1), vec![geom(2)]);
+        assert!(p.lod_meshes(3).is_empty());
+        assert!(p.lod_meshes(7).is_empty());
     }
 
     #[test]

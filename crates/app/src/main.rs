@@ -138,6 +138,11 @@ fn main() {
             commands::catalog::open_url,
             commands::edit::remove_items_bulk,
             commands::edit::free_space,
+            commands::organize::plan_organize,
+            commands::organize::apply_organize,
+            commands::organize::undo_organize,
+            commands::settings::set_mods_dir,
+            commands::catalog::game_catalog,
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Modshelf");

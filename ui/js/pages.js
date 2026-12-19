@@ -1,0 +1,292 @@
+/* ============================== Páginas: Ordenar y acelerar, Historial y Ajustes ============================== */
+import {
+  $, $$, TAURI, D, S, store, APAR,
+  fmt, esc, plural, fileCount, modsTotal, applyAppearance, saveAppearance,
+  toast, undo, reveal, applyGuards, hooks, pushUndo, blocked, changed,
+} from "./state.js";
+import { appearanceHTML, wireSettingsAppearance, settingsThumbsHTML, wireSettingsThumbs, SET, clearCache, openModal, closeModal } from "./modals.js";
+
+const START_VIEWS = [["home", "Inicio"], ["explorer", "Biblioteca"], ["conflicts", "Revisar"], ["tray", "Sims y lotes"], ["catalog", "Descargas"]];
+const parentDir = p => String(p || "").replace(/[\\/][^\\/]+[\\/]?$/, "");
+const simsDir = () => parentDir(store.L?.modsPath);
+
+/* ------------------------------ Modo simple / avanzado ------------------------------ */
+export function syncUISeg() {
+  const cur = APAR.ui === "advanced" ? "advanced" : "simple";
+  $$("[data-uimode]").forEach(b => { const on = b.dataset.uimode === cur; b.setAttribute("aria-checked", String(on)); b.classList.toggle("on", on); });
+}
+export function setUIMode(m) {
+  const next = m === "advanced" ? "advanced" : "simple";
+  if (APAR.ui === next) return;
+  APAR.ui = next;
+  applyAppearance(true); saveAppearance(); syncUISeg();
+  // En Ajustes alcanza con el CSS: volver a dibujar la página haría perder el lugar.
+  if (S.view !== "set") hooks.renderView?.(true);
+  hooks.refreshChrome?.();
+  toast(next === "advanced" ? "Modo avanzado: se ven archivos, claves y todas las herramientas." : "Modo simple: lo justo y en palabras simples.");
+}
+
+/* ------------------------------ Ordenar y acelerar ------------------------------ */
+function looseCount() {
+  let n = 0;
+  D.merges.forEach(m => { if (!m.merged) n++; });
+  D.files.forEach(f => { if (f.type === "package" && !f.error) n++; });
+  return n;
+}
+function toolCard({ id, icon, title, desc, btn, primary, write, soon, adv }) {
+  return `<section class="tool${adv ? " adv" : ""}"><span class="tool-ico ${icon}" aria-hidden="true"></span><div class="tool-txt"><h3>${esc(title)}${soon ? ' <span class="tag">Muy pronto</span>' : ""}</h3><p>${desc}</p></div>
+    <button class="btn${primary ? " primary" : ""}" id="${id}" ${write ? "data-write data-real" : ""} ${soon ? "disabled" : ""}>${esc(btn)}</button></section>`;
+}
+export function renderToolsPage() {
+  const loose = store.L ? looseCount() : 0;
+  $("#view").innerHTML = `<div class="page"><div class="page-head"><h1><span class="simple">Ordenar y acelerar</span><span class="adv">Herramientas</span></h1>
+    <p class="sub">Todo deja una copia de seguridad fuera de Mods y se puede deshacer desde el Historial.</p></div>
+    <div class="tools-grid">
+    ${toolCard({ id: "tMerge", icon: "merge", title: "Juntar archivos", primary: true, write: true, btn: "Juntar archivos…",
+      desc: `${loose ? `Tenés <b>${loose.toLocaleString("es")}</b> archivos sueltos. ` : ""}Juntarlos en pocos archivos grandes hace que el juego cargue más rápido. Los mods de juego (scripts) no se juntan.` })}
+    ${toolCard({ id: "tInstall", icon: "install", title: "Instalar mods", btn: "Instalar…",
+      desc: "Desde un .zip, .rar, .7z o archivos sueltos. Antes de copiar nada ves qué trae y dónde va cada cosa." })}
+    ${toolCard({ id: "tOrder", icon: "order", title: "Ordenar la carpeta Mods", write: true, btn: "Ver orden sugerido…",
+      desc: "Pone los archivos sueltos de Mods en una carpeta por tipo (Ropa, Pelo, Construir y comprar, Mods de juego). Tus carpetas se respetan, y ves el antes y el después antes de mover nada." })}
+    ${toolCard({ id: "tReview", icon: "review", title: "Prendas y archivos repetidos", btn: "Revisar",
+      desc: `${D.conflicts.length ? `Hay <b>${D.conflicts.length.toLocaleString("es")}</b> grupos para revisar. ` : "No hay nada repetido. "}Quedarte con una sola copia libera espacio y evita sorpresas en el juego.` })}
+    ${toolCard({ id: "tCache", icon: "cache", title: "Borrar la caché de miniaturas del juego", write: true, adv: true, btn: "Borrar caché",
+      desc: `Borra <span class="mono">localthumbcache.package</span> (${fmt(S.cacheSize || 0)}) para que el juego rehaga las miniaturas después de cambiar mods.` })}
+    ${toolCard({ id: "tRescan", icon: "rescan", title: "Volver a leer la carpeta Mods", adv: true, btn: "Volver a leer",
+      desc: "Lee de nuevo solo los archivos que cambiaron desde la última vez." })}
+    </div></div>`;
+  $("#tMerge").onclick = () => hooks.openWizard?.();
+  $("#tInstall").onclick = () => hooks.go?.("install");
+  $("#tOrder").onclick = () => openOrganize();
+  $("#tReview").onclick = () => hooks.go?.("conflicts");
+  $("#tCache").onclick = clearCache;
+  $("#tRescan").onclick = () => hooks.boot?.(true);
+  applyGuards($("#view"));
+}
+
+/* ------------------------------ Historial ------------------------------ */
+export function renderHistory() {
+  const hm = t => t.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+  const last = S.undo.at(-1), back = simsDir() ? simsDir() + "\\Modshelf_Backups" : "Modshelf_Backups";
+  const rows = S.log.map((e, i) => {
+    const isUndo = e.label.startsWith("deshacer: ");
+    const canUndo = i === 0 && last && !isUndo && last.label === e.label;
+    return `<div class="hrow"><span class="mono muted">${hm(e.t)}</span><span class="hl">${isUndo ? `<span class="tag">Deshecho</span> ${esc(e.label.slice(10))}` : esc(e.label)}</span>${canUndo ? '<button class="btn sm" data-write data-real id="hUndo">Deshacer</button>' : "<span></span>"}</div>`;
+  }).join("");
+  $("#view").innerHTML = `<div class="page"><div class="page-head"><h1>Historial</h1>
+    <p class="sub">Los cambios de esta sesión, del más nuevo al más viejo. Se deshacen en orden, empezando por el último.</p></div>
+    <section class="panel">${rows || '<div class="empty" style="padding:36px"><h3>Todavía no hiciste cambios</h3><p>Cuando juntes, muevas o quites algo, aparece acá con su botón para deshacer.</p></div>'}</section>
+    <section class="panel note-panel"><div class="np-ico" aria-hidden="true"></div><div><b>Nada se borra del todo.</b> Cada cambio guarda los archivos originales en
+    <span class="mono path">${esc(back)}</span>, fuera de Mods para que el juego no los cargue. La lista de arriba se vacía al cerrar Modshelf, pero las copias quedan guardadas.</div></section></div>`;
+  const u = $("#hUndo"); if (u) u.onclick = () => { undo(); renderHistory(); };
+  applyGuards($("#view"));
+}
+
+/* ------------------------------ Ajustes ------------------------------ */
+const SECS = [["s-ap", "Apariencia"], ["s-modo", "Modo de uso"], ["s-carp", "Carpetas"], ["s-seg", "Seguridad y copias"], ["s-dl", "Descargas"], ["s-rend", "Rendimiento", true], ["s-about", "Acerca de"]];
+
+function pathBox(path, btns = "") {
+  return `<div class="pathbox"><span class="mono" title="${esc(path)}">${esc(path)}</span><button class="btn sm ghost" data-copy="${esc(path)}" title="Copiar la ruta">Copiar</button>${btns}</div>`;
+}
+function modeCard(mode, title, desc) {
+  const on = (APAR.ui === "advanced" ? "advanced" : "simple") === mode;
+  return `<button type="button" class="mcard${on ? " on" : ""}" role="radio" aria-checked="${on}" data-uimode="${mode}"><b>${esc(title)}</b><span>${esc(desc)}</span></button>`;
+}
+function settingsHTML(sys) {
+  const L = store.L, mods = L?.modsPath || "—", sims = simsDir();
+  const disk = L?.hdd === true ? "disco mecánico" : L?.hdd === false ? "disco sólido" : "";
+  const cf = sys?.curseforge;
+  return `<div class="set-layout"><nav class="set-nav" aria-label="Secciones de Ajustes">${SECS.map(([id, n, adv]) => `<a href="#${id}" data-sec="${id}" class="${adv ? "adv" : ""}">${esc(n)}</a>`).join("")}</nav>
+  <div class="set-scroll" id="setPage"><div class="set-inner">
+   <h1>Ajustes</h1><p class="sub">Los cambios se aplican al momento y quedan guardados en esta computadora.</p>
+   <div id="s-ap">${appearanceHTML()}</div>
+
+   <section class="panel set-sec" id="s-modo" aria-label="Modo de uso"><div class="panel-h">Modo de uso</div><div class="set-body">
+     <div class="mcards" role="radiogroup" aria-label="Modo de uso">
+      ${modeCard("simple", "Simple", "Lo importante, en palabras simples. Ideal para empezar o si no te interesa lo técnico.")}
+      ${modeCard("advanced", "Avanzado", "Nombres de archivo, claves, recursos y todas las herramientas. Para creadores y modders.")}</div>
+     <div class="set-row"><label class="set-lbl" for="stStart">Pantalla al abrir</label><div><select class="select" id="stStart">${START_VIEWS.map(([v, n]) => `<option value="${v}" ${APAR.startView === v ? "selected" : ""}>${n}</option>`).join("")}</select></div></div>
+     <div class="set-row"><label class="set-lbl" for="stLib">La Biblioteca empieza</label><div><select class="select" id="stLib"><option value="type" ${APAR.libBy !== "folder" ? "selected" : ""}>Por tipo (como en el juego)</option><option value="folder" ${APAR.libBy === "folder" ? "selected" : ""}>Por carpeta</option></select></div></div>
+   </div></section>
+
+   <section class="panel set-sec" id="s-carp" aria-label="Carpetas"><div class="panel-h">Carpetas</div><div class="set-body">
+     <div class="folder"><div class="f-h"><b>Carpeta Mods</b>${sys?.modsEnv ? '<span class="tag blue">Carpeta de prueba</span>' : sys?.modsCustom ? '<span class="tag">Elegida a mano</span>' : '<span class="tag green">Encontrada sola</span>'}</div>
+      ${pathBox(mods, '<button class="btn sm" id="stOpenMods">Abrir en el Explorador</button>')}
+      ${sys && !sys.modsEnv ? `<div class="f-act"><button class="btn sm" id="stPickMods">Elegir otra carpeta…</button>${sys.modsCustom ? '<button class="btn sm ghost" id="stAutoMods">Volver a buscarla sola</button>' : ""}</div>` : ""}
+      <div class="set-hint">${L ? `${fileCount().toLocaleString("es")} archivos · ${fmt(modsTotal())}${disk ? ` · ${disk}` : ""}` : ""}</div></div>
+     ${sims ? `<div class="folder"><div class="f-h"><b>Sims y lotes guardados (Tray)</b></div>${pathBox(sims + "\\Tray")}</div>` : ""}
+     <div class="set-hint">Modshelf busca tu carpeta Mods en Documentos\\Electronic Arts. Si tu juego la tiene en otro lado, tocá «Elegir otra carpeta…» y elegí la carpeta que se llama Mods. <span class="adv">Para probar con una copia sin tocar la elegida, abrí Modshelf con la variable <span class="mono">MODSHELF_MODS</span>.</span></div>
+   </div></section>
+
+   <section class="panel set-sec" id="s-seg" aria-label="Seguridad y copias"><div class="panel-h">Seguridad y copias</div><div class="set-body">
+     <div class="folder"><div class="f-h"><b>Copias de seguridad</b></div>${pathBox(sims ? sims + "\\Modshelf_Backups" : "Modshelf_Backups")}
+      <div class="set-hint">Antes de cambiar un archivo, Modshelf guarda el original acá, fuera de Mods para que el juego no lo cargue. Desde el Historial deshacés cualquier cambio de la sesión.</div></div>
+     <div class="set-row"><div class="set-lbl">Con el juego abierto</div><div class="set-hint" style="margin:0">Los cambios quedan en pausa hasta que cierres Los Sims 4: tocar archivos con el juego abierto puede romper la partida.</div></div>
+   </div></section>
+
+   <section class="panel set-sec" id="s-dl" aria-label="Descargas"><div class="panel-h">Descargas</div><div class="set-body">
+     <div class="set-row"><div class="set-lbl">Catálogo de CurseForge</div><div>${cf ? '<span class="tag green">Conectado</span>' : '<span class="tag amber">Esperando aprobación</span> <span class="set-hint" style="display:inline">Pedimos acceso a CurseForge; cuando lo aprueben vas a poder buscar e instalar desde Modshelf.</span>'}</div></div>
+     <div class="set-row"><div class="set-lbl">Carpeta que se mira</div><div class="set-hint" style="margin:0">Tu carpeta Descargas de Windows, con lo que bajaste en los últimos 14 días.</div></div>
+   </div></section>
+
+   <div id="s-rend" class="adv"><div id="setThumbsWrap">${settingsThumbsHTML(sys)}</div></div>
+
+   <section class="panel set-sec" id="s-about" aria-label="Acerca de"><div class="panel-h">Acerca de</div><div class="set-body">
+     <div class="set-row"><div class="set-lbl">Modshelf</div><div><span id="stVer">—</span> · Licencia MIT</div></div>
+     <div class="set-row"><div class="set-lbl">Atajos de teclado</div><div><button class="btn sm" id="stKeys">Ver atajos</button></div></div>
+   </div></section>
+  </div></div></div>`;
+}
+export async function renderSettingsPage() {
+  let sys = SET.sys;
+  $("#view").innerHTML = settingsHTML(sys);
+  wireSettings();
+  if (!TAURI) return;
+  try { sys = SET.sys = await TAURI.core.invoke("get_settings"); } catch (e) { toast("No se pudieron leer los ajustes: " + e); return; }
+  if (S.view !== "set") return;
+  const keep = $("#setPage")?.scrollTop || 0;
+  $("#view").innerHTML = settingsHTML(sys);
+  wireSettings();
+  $("#setPage").scrollTop = keep;
+  if (sys && !SET.est) TAURI.core.invoke("thumb_estimate").then(x => {
+    SET.est = x;
+    const w = $("#setThumbsWrap");
+    if (w && SET.sys) { w.innerHTML = settingsThumbsHTML(SET.sys); wireSettingsThumbs(); }
+  }).catch(() => {});
+}
+function wireSettings() {
+  const root = $("#setPage");
+  wireSettingsAppearance(root);
+  wireSettingsThumbs();
+  $$("[data-uimode]", root).forEach(b => b.onclick = () => setUIMode(b.dataset.uimode));
+  $("#stStart").onchange = e => { APAR.startView = e.target.value; saveAppearance(); toast("Listo: Modshelf va a abrir en " + START_VIEWS.find(x => x[0] === e.target.value)[1]); };
+  $("#stLib").onchange = e => { APAR.libBy = e.target.value; saveAppearance(); };
+  $("#stOpenMods").onclick = () => reveal(".");
+  const pick = $("#stPickMods"); if (pick) pick.onclick = pickModsDir;
+  const auto = $("#stAutoMods"); if (auto) auto.onclick = () => setModsDir(null);
+  $("#stKeys").onclick = () => hooks.openHelp?.();
+  $$("[data-copy]", root).forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Ruta copiada"), () => toast("No se pudo copiar")));
+  if (TAURI?.app?.getVersion) TAURI.app.getVersion().then(v => { const el = $("#stVer"); if (el) el.textContent = "Versión " + v; }).catch(() => {});
+  // Índice lateral: lleva a cada sección y marca en cuál estás.
+  const nav = $$(".set-nav a");
+  nav.forEach(a => a.onclick = e => { e.preventDefault(); $("#" + a.dataset.sec)?.scrollIntoView({ behavior: APAR.reduceMotion ? "auto" : "smooth", block: "start" }); });
+  const spy = () => {
+    const top = root.getBoundingClientRect().top + 40;
+    let cur = SECS[0][0];
+    SECS.forEach(([id]) => { const el = $("#" + id); if (el && el.offsetParent && el.getBoundingClientRect().top <= top) cur = id; });
+    nav.forEach(a => a.classList.toggle("on", a.dataset.sec === cur));
+  };
+  root.onscroll = () => requestAnimationFrame(spy);
+  spy();
+}
+
+/* ------------------------------ Carpeta Mods elegida a mano ------------------------------ */
+async function pickModsDir() {
+  if (!TAURI?.dialog) return;
+  let dir;
+  try { dir = await TAURI.dialog.open({ directory: true, multiple: false, title: "Elegí la carpeta Mods de Los Sims 4" }); } catch (e) { toast("No se pudo abrir el selector: " + e); return; }
+  if (!dir) return;
+  setModsDir(Array.isArray(dir) ? dir[0] : dir);
+}
+async function setModsDir(path) {
+  try {
+    const now = await TAURI.core.invoke("set_mods_dir", { path });
+    SET.sys = null; SET.est = null; store.TR = null;
+    toast("Carpeta Mods: " + now);
+    await hooks.boot?.(true, true);
+    if (S.view === "set") renderSettingsPage();
+  } catch (e) { toast(String(e)); }
+}
+
+/* ------------------------------ Ordenar la carpeta Mods ------------------------------ */
+const ORG = { byCreator: false, folders: false, plan: null, busy: false, error: "" };
+const top = rel => rel.includes("\\") ? rel.split("\\")[0] : "";
+function orgHTML() {
+  const p = ORG.plan;
+  const head = `<div class="modal-h"><h2>Ordenar la carpeta Mods</h2></div>`;
+  if (ORG.error) return `${head}<div class="modal-b"><p>${esc(ORG.error)}</p></div><div class="modal-f"><button class="btn" data-close>Cerrar</button></div>`;
+  if (!p) return `${head}<div class="modal-b"><p class="muted">Mirando qué hay en cada archivo…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`;
+  const kept = [];
+  if (p.already) kept.push(`${plural(p.already, "archivo ya está", "archivos ya están")} en su carpeta`);
+  if (p.keptScripts) kept.push(`${plural(p.keptScripts, "archivo queda", "archivos quedan")} junto a su mod de juego (script), para que siga funcionando`);
+  if (p.keptPending) kept.push(`${plural(p.keptPending, "archivo todavía se está", "archivos todavía se están")} leyendo: volvé a abrir esta ventana en un rato`);
+  if (p.keptFolders) kept.push(`${plural(p.keptFolders, "archivo ya está", "archivos ya están")} en tus carpetas y no se tocan`);
+  if (p.keptError) kept.push(`${plural(p.keptError, "archivo dañado queda", "archivos dañados quedan")} donde está`);
+  if (!p.moves.length) return `${head}<div class="modal-b"><p><b>No hay archivos sueltos para ordenar.</b></p>${kept.length ? `<p class="org-note">${kept.map(esc).join(". ")}.</p>` : ""}
+    <label class="org-opt"><input type="checkbox" id="orgDirs" ${ORG.folders ? "checked" : ""}>Reordenar también lo que ya está en carpetas <span class="muted">(deshace tu orden actual)</span></label></div><div class="modal-f"><button class="btn" data-close>Cerrar</button></div>`;
+  const today = {};
+  p.moves.forEach(m => { const t = top(m.from) || "(sueltos en Mods)"; today[t] = (today[t] || 0) + 1; });
+  const todayList = Object.entries(today).sort((a, b) => b[1] - a[1]);
+  const li = ([n, c]) => `<li><span class="fold">${esc(n)}</span><span class="n">${c.toLocaleString("es")}</span></li>`;
+  return `${head}<div class="modal-b">
+    <p class="muted">${p.moves.length === 1 ? "Se mueve <b>1</b> archivo" : `Se mueven <b>${p.moves.length.toLocaleString("es")}</b> archivos`} a una carpeta según su contenido. Los archivos no cambian: solo de lugar.</p>
+    <div class="org-cols" style="margin-top:12px">
+      <div class="org-col"><h3>Hoy</h3><ul class="org-list">${todayList.slice(0, 8).map(li).join("")}${todayList.length > 8 ? `<li class="muted">y ${todayList.length - 8} carpetas más</li>` : ""}</ul></div>
+      <div class="org-arrow" aria-hidden="true">→</div>
+      <div class="org-col"><h3>Sugerido</h3><ul class="org-list">${Object.entries(p.byFolder).sort((a, b) => b[1] - a[1]).map(li).join("")}</ul></div>
+    </div>
+    <label class="org-opt"><input type="checkbox" id="orgCre" ${ORG.byCreator ? "checked" : ""}>Separar también por creador (por ejemplo, Pelo\\Creador)</label>
+    <label class="org-opt"><input type="checkbox" id="orgDirs" ${ORG.folders ? "checked" : ""}>Reordenar también lo que ya está en carpetas <span class="muted">(deshace tu orden actual)</span></label>
+    <div class="org-sample adv">${p.moves.slice(0, 200).map(m => `<div class="mono" title="${esc(m.from)} → ${esc(m.to)}">${esc(m.from)} → ${esc(m.to)}</div>`).join("")}${p.moves.length > 200 ? `<div class="muted">y ${p.moves.length - 200} más…</div>` : ""}</div>
+    <p class="org-note">${kept.length ? esc(kept.join(". ")) + ". " : ""}Las carpetas que queden vacías se borran. Podés deshacerlo desde el Historial.</p>
+  </div><div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="orgGo" data-write data-real ${ORG.busy ? "disabled" : ""}>${ORG.busy ? "Ordenando…" : `Ordenar ${plural(p.moves.length, "archivo", "archivos")}`}</button></div>`;
+}
+function orgShow() {
+  openModal(orgHTML(), { wide: true, kind: "org", keep: true });
+  const c = $("#orgCre"); if (c) c.onchange = () => { ORG.byCreator = c.checked; orgPlan(); };
+  const d = $("#orgDirs"); if (d) d.onchange = () => { ORG.folders = d.checked; orgPlan(); };
+  const g = $("#orgGo"); if (g) g.onclick = orgApply;
+}
+async function orgPlan() {
+  ORG.plan = null; ORG.error = ""; orgShow();
+  try { ORG.plan = await TAURI.core.invoke("plan_organize", { byCreator: ORG.byCreator, includeFolders: ORG.folders }); }
+  catch (e) { ORG.error = "No se pudo armar el orden: " + e; }
+  if ($("#modal")?.dataset.kind === "org") orgShow();
+}
+export function openOrganize() {
+  if (!TAURI || !store.L) return;
+  orgPlan();
+}
+async function orgApply() {
+  if (blocked() || ORG.busy) return;
+  ORG.busy = true; orgShow();
+  try {
+    const r = await TAURI.core.invoke("apply_organize");
+    ORG.busy = false; closeModal(); changed();
+    const what = `ordenar ${plural(r.moves.length, "archivo", "archivos")} en carpetas`;
+    pushUndo(what, async () => {
+      try { hooks.showLibrary?.(await TAURI.core.invoke("undo_organize", { moves: r.moves })); S.cacheDirty = true; }
+      catch (e) { toast("No se pudo deshacer: " + e); }
+    });
+    hooks.showLibrary?.(r.library);
+    toast(`Listo: ${plural(r.moves.length, "archivo ordenado", "archivos ordenados")} en carpetas`, { undo: true });
+  } catch (e) {
+    ORG.busy = false;
+    toast("No se pudo ordenar: " + e);
+    if ($("#modal")?.dataset.kind === "org") orgPlan();
+  }
+}
+
+/* ------------------------------ Bienvenida (primera vez) ------------------------------ */
+const WEL_KEY = "modshelf-bienvenida";
+let welStep = 0;
+export function maybeWelcome() {
+  try { if (localStorage.getItem(WEL_KEY)) return; } catch { return; }
+  if (!store.L || $("#backdrop").classList.contains("show")) return;
+  welStep = 0; welShow();
+}
+function welDone() { try { localStorage.setItem(WEL_KEY, "1"); } catch {} }
+function welShow() {
+  const L = store.L, bars = [0, 1, 2].map(i => `<i class="${i <= welStep ? "on" : ""}"></i>`).join("");
+  const body = [
+    `<h2>Encontramos tu carpeta Mods</h2><p>Modshelf va a mirar y ordenar lo que hay acá. Si tu juego usa otra carpeta, la podés cambiar en Ajustes cuando quieras.</p>${pathBox(L.modsPath || "")}`,
+    `<h2>Nunca borramos nada</h2><p>Antes de cambiar un archivo guardamos el original en una carpeta de copias, fuera de Mods para que el juego no la cargue. Cualquier cambio se deshace con un clic desde el Historial.</p><p>Y mientras Los Sims 4 esté abierto, no tocamos nada.</p>`,
+    `<h2>Ya revisamos tu carpeta</h2><div class="wel-stats"><div><b>${fileCount().toLocaleString("es")}</b><span>archivos</span></div><div><b>${D.merges.size.toLocaleString("es")}</b><span>con prendas u objetos</span></div><div><b>${D.conflicts.length.toLocaleString("es")}</b><span>para revisar</span></div></div>${L.pending ? "<p>Todavía estamos leyendo algunas prendas: los números se completan solos en un rato.</p>" : ""}<p>En Inicio vas a ver qué conviene hacer primero. ¿Preferís ver todos los detalles técnicos? Elegí el modo avanzado en Ajustes.</p>`,
+  ][welStep];
+  openModal(`<div class="modal-b wel"><div class="wel-steps" aria-label="Paso ${welStep + 1} de 3">${bars}</div>${body}</div>
+    <div class="modal-f"><button class="btn ghost" id="welSkip">${welStep < 2 ? "Saltear" : ""}</button><div style="display:flex;gap:8px">${welStep ? '<button class="btn" id="welBack">Atrás</button>' : ""}<button class="btn primary" id="welNext">${welStep < 2 ? "Siguiente" : "Empezar"}</button></div></div>`, { kind: "wel" });
+  const skip = $("#welSkip"); if (welStep >= 2) skip.style.visibility = "hidden";
+  skip.onclick = () => { welDone(); closeModal(); };
+  const back = $("#welBack"); if (back) back.onclick = () => { welStep--; welShow(); };
+  $("#welNext").onclick = () => { if (welStep < 2) { welStep++; welShow(); } else { welDone(); closeModal(); } };
+}

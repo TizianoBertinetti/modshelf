@@ -6,7 +6,7 @@ import {
   applyGuards, toast, undo, hooks,
 } from "./state.js";
 import {
-  closeModal, trapFocus, wireModalBackdrop, openHelp, openSettings, wireThumbEvents,
+  closeModal, trapFocus, wireModalBackdrop, openHelp, wireThumbEvents,
   openPalette, closePalette, wirePalette, clearCache, syncSettingsAppearanceUI,
 } from "./modals.js";
 import { openRemove, openWizard, wirePointerDrag } from "./ops.js";
@@ -20,6 +20,7 @@ import { renderHome, renderConflicts } from "./home-conflicts.js";
 import { renderInstall, wireNativeDrop } from "./install.js";
 import { ctDownloads, renderCatalog } from "./catalog.js";
 import { loadTray, trayWarn, trayNote, renderTray } from "./tray.js";
+import { renderToolsPage, renderHistory, renderSettingsPage, setUIMode, syncUISeg, openOrganize, maybeWelcome } from "./pages.js";
 
 /* ------------------------------ Cromo y navegación ------------------------------ */
 function refreshChrome() {
@@ -28,23 +29,22 @@ function refreshChrome() {
   p.innerHTML = `<span class="dot"></span>${S.gameOpen ? "Sims 4 abierto" : "Sims 4 cerrado"}`;
   p.title = "Se comprueba cada pocos segundos";
   const cp = $("#cachePill");
-  cp.className = "pill" + (S.cacheDirty ? " warn" : "");
+  cp.className = "pill adv" + (S.cacheDirty ? " warn" : "");
   cp.innerHTML = `<span class="dot"></span>Caché ${fmt(S.cacheSize)}`;
   cp.dataset.origTitle = S.cacheDirty ? "Hay cambios: borrá la caché de miniaturas" : "La caché de miniaturas está al día";
   $("#undoBtn").disabled = !S.undo.length || S.gameOpen;
   $("#undoBtn").title = S.gameOpen ? "Cerrá Los Sims 4 para deshacer" : S.undo.length ? `Deshacer: ${S.undo.at(-1).label} (Ctrl+Z)` : "Nada para deshacer";
-  $("#cMerges").textContent = D.merges.size;
+  $("#cMerges").textContent = D.items.size ? D.items.size.toLocaleString("es") : "";
   $("#cConf").textContent = D.conflicts.filter(c => c.status === "open").length || "";
-  $$(".nav").forEach(n => n.classList.toggle("on", n.dataset.go === S.view));
+  $$(".nav").forEach(n => { const on = n.dataset.go === S.view || (S.view === "install" && n.dataset.go === "tools"); n.classList.toggle("on", on); n.setAttribute("aria-current", on ? "page" : "false"); });
   let ib = "";
   if (S.gameOpen) ib += `<div class="infobar danger" role="alert"><span class="dot"></span><b>Los Sims 4 está abierto.</b> Mientras el juego corre no se pueden modificar archivos de Mods: las acciones que escriben están deshabilitadas.</div>`;
   if (store.L && store.L.pending) ib += `<div class="infobar"><span class="dot"></span>Leyendo las prendas y objetos de cada archivo (<span id="detTxt">${detText()}</span>). Ya podés usar la app: los archivos que faltan aparecen sin sus ítems, y los de la carpeta que abras se leen primero.</div>`;
   if (S.checking) ib += `<div class="infobar"><span class="dot"></span>Revisando si algo cambió en Mods desde la última vez (<span id="checkTxt">${S.checking.t ? `${S.checking.d.toLocaleString("es")} de ${S.checking.t.toLocaleString("es")} archivos` : "empezando"}</span>). Ya podés mirar y buscar; los cambios se habilitan al terminar.</div>`;
-  ib += `<div class="infobar"><span class="dot"></span>Todo cambio en Mods deja una copia en Modshelf_Backups (fuera de Mods) y se deshace con Ctrl+Z.</div>`;
   if (S.cacheDirty && !S.gameOpen) ib += `<div class="infobar warn"><span class="dot"></span>Cambiaste mods: borrá <span class="mono">localthumbcache.package</span> (${fmt(S.cacheSize)}) para que el juego regenere las miniaturas.<button class="btn sm" data-write id="clearCache">Borrar caché</button></div>`;
   $("#infobars").innerHTML = ib;
   const cc = $("#clearCache"); if (cc) cc.onclick = clearCache;
-  $("#storage").innerHTML = `<div class="row"><span>Carpeta Mods</span><b>${fmt(modsTotal())}</b></div><div class="row muted"><span>${fileCount().toLocaleString("es")} archivos</span><span>${D.merges.size} merges</span></div>`;
+  $("#storage").innerHTML = `<div class="row"><span>Carpeta Mods</span><b>${fmt(modsTotal())}</b></div><div class="row muted"><span>${fileCount().toLocaleString("es")} archivos</span><span class="adv">${D.merges.size} merges</span></div>`;
   const sl = $("#statusLeft");
   if (sl) sl.textContent = `${fileCount().toLocaleString("es")} archivos · ${D.merges.size.toLocaleString("es")} con ítems · ${fmt(modsTotal())}`;
   applyGuards();
@@ -55,12 +55,15 @@ function refreshAll() { renderView(); refreshChrome(); }
 function renderView(full) {
   updateSelbar();
   if (S.view === "explorer" && !full && $("#ex")) { renderTree(); renderLocation(); }
-  else ({ home: renderHome, explorer: renderExplorer, conflicts: renderConflicts, install: renderInstall, tray: renderTray, catalog: renderCatalog })[S.view]();
+  else ({ home: renderHome, explorer: renderExplorer, conflicts: renderConflicts, install: renderInstall, tray: renderTray, catalog: renderCatalog, tools: renderToolsPage, hist: renderHistory, set: renderSettingsPage })[S.view]();
   applyGuards($("#view"));
 }
 async function refreshFiles(rels) {
+  showLibrary(await TAURI.core.invoke("refresh_files", { rels }));
+}
+// Muestra una biblioteca que ya devolvió el backend (después de un cambio).
+function showLibrary(lib) {
   const view = rememberView(), s = rememberSel();
-  const lib = await TAURI.core.invoke("refresh_files", { rels });
   buildFromLibrary(lib); restoreView(view);
   S.sel.clear(); S.active = null;
   refreshChrome(); renderView(true);
@@ -70,9 +73,9 @@ async function refreshFiles(rels) {
 
 /* ------------------------------ Registro de hooks ------------------------------ */
 Object.assign(hooks, {
-  refreshChrome, renderView, refreshAll, refreshFiles, go,
+  refreshChrome, renderView, refreshAll, refreshFiles, showLibrary, go, openOrganize,
   openMerge, openFolder, layout, drawVisible, syncSettingsAppearanceUI,
-  loadTray, openWizard, openHelp, openSettings, openPalette, clearCache,
+  loadTray, openWizard, openHelp, openSettings: () => go("set"), openPalette, clearCache,
   boot, paintSel, renderInsp, renderTools, renderPills, renderList,
   selectedIds, trayWarn, trayNote,
 });
@@ -87,7 +90,9 @@ $("#themeBtn").onclick = () => {
   applyAppearance(false); saveAppearance(); syncSettingsAppearanceUI();
 };
 $("#helpBtn").onclick = openHelp;
-$("#setBtn").onclick = () => openSettings();
+$("#setBtn").onclick = () => go("set");
+$$("[data-uimode]").forEach(b => b.onclick = () => setUIMode(b.dataset.uimode));
+syncUISeg();
 $("#cmdTrigger").onclick = openPalette;
 
 addEventListener("keydown", e => {
@@ -104,13 +109,13 @@ addEventListener("keydown", e => {
   if (mod && k === "m") { e.preventDefault(); openWizard(); return; }
   if (mod && k === "i") { e.preventDefault(); go("install"); return; }
   if (mod && k === "z" && !typing) { e.preventDefault(); undo(); return; }
-  if (e.altKey && !mod && /^[1-5]$/.test(e.key)) { e.preventDefault(); go(["home", "explorer", "conflicts", "tray", "catalog"][+e.key - 1]); return; }
+  if (e.altKey && !mod && /^[1-7]$/.test(e.key)) { e.preventDefault(); go(["home", "explorer", "conflicts", "tray", "catalog", "tools", "hist"][+e.key - 1]); return; }
   if (mod && k === "f" && S.view === "explorer" && $("#q")) { e.preventDefault(); $("#q").focus(); $("#q").select(); return; }
   if (typing) { if (e.key === "Escape") document.activeElement.blur(); return; }
   if (e.key === "?" && !mod && !e.altKey) { e.preventDefault(); openHelp(); return; }
-  if (S.view !== "explorer" || S.loc.type !== "merge") return;
+  if (S.view !== "explorer" || !(S.loc.type === "merge" || S.loc.type === "cat")) return;
   if (mod && k === "a") { e.preventDefault(); S.sel = new Set(V.list.map(i => i.id)); paintSel(); renderInsp(); return; }
-  if (e.key === "Delete" && !mod && S.sel.size) { e.preventDefault(); openRemove(); return; }
+  if (e.key === "Delete" && !mod && S.sel.size && S.loc.type === "merge") { e.preventDefault(); openRemove(); return; }
   if (e.key === "Escape") { S.sel.clear(); S.active = null; paintSel(); renderInsp(); return; }
   const inTreeOrCtrl = e.target.closest?.("#tree, button, a, input, select, textarea, .swpick");
   if (!mod && !e.altKey && !inTreeOrCtrl) {
@@ -183,6 +188,7 @@ async function boot(rescan, quiet) {
     refreshChrome(); renderView(true);
     const sc = $("#scroll"); if (sc && s && s.scroll) { sc.scrollTop = s.scroll; drawVisible(); }
     if (!store.L.pending) loadTray();
+    if (!rescan) maybeWelcome();
     if (bg && lib.reindexed) toast(`Mods revisado: ${plural(lib.reindexed, "archivo cambió", "archivos cambiaron")} desde la última vez`);
     if (rescan && !quiet) toast(`Listo: ${plural(lib.reindexed, "archivo leído", "archivos leídos")} de nuevo`);
   } catch (err) {

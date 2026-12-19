@@ -42,7 +42,7 @@ export const CAT_KIND = {
   "Rostro": "makeup", "Objetos": "chair",
 };
 
-export const fmt = b => b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : b >= MB ? (b / MB).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
+export const fmt = b => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : b >= MB ? (b / MB).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB").replace(".", ",");
 export const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 export const midTrim = (s, max) => s.length <= max ? s : s.slice(0, Math.ceil(max * 0.45)) + "…" + s.slice(-Math.floor(max * 0.5));
 export const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
@@ -77,10 +77,11 @@ export const CT = { tab: 2, q: "", cls: "", cat: "", onlyDl: false, mods: [], to
 export const V = { list: [], cols: 1, rowH: 200, rows: 0, gap: 12, head: 30 };
 
 export const APAR_KEY = "modshelf-apariencia";
-export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false };
+export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home" };
 export const THUMB_SIZES = { sm: 120, md: 150, lg: 210 };
+export const isSimple = () => APAR.ui !== "advanced";
 export const ACCENTS = [
-  { id: "shu", name: "Bermellón", desc: "Sello bermellón", light: "oklch(0.555 0.168 29)", onLight: "oklch(0.985 0.008 65)", dark: "oklch(0.575 0.165 29)", onDark: "oklch(0.980 0.010 65)" },
+  { id: "shu", name: "Terracota", desc: "Cálido, el de siempre", light: "oklch(0.550 0.150 35)", onLight: "oklch(0.990 0.005 60)", dark: "oklch(0.640 0.150 38)", onDark: "oklch(0.170 0.012 40)" },
   { id: "ai", name: "Índigo", desc: "Índigo clásico", light: "oklch(0.415 0.085 254)", onLight: "oklch(0.975 0.006 254)", dark: "oklch(0.720 0.068 253)", onDark: "oklch(0.205 0.032 254)" },
   { id: "tokiwa", name: "Verde tokiwa", desc: "Pino perenne", light: "oklch(0.475 0.092 152)", onLight: "oklch(0.980 0.008 150)", dark: "oklch(0.515 0.095 152)", onDark: "oklch(0.980 0.008 150)" },
   { id: "yamabuki", name: "Ámbar yamabuki", desc: "Ocre cálido", light: "oklch(0.545 0.122 72)", onLight: "oklch(0.985 0.010 85)", dark: "oklch(0.745 0.132 78)", onDark: "oklch(0.200 0.025 76)" },
@@ -90,8 +91,9 @@ export const ACCENTS = [
 export const APAR = { ...APAR_DEFAULT, ...(window.__APAR_INIT || {}) };
 
 export const S = {
-  view: "home", gameOpen: false, cacheDirty: false, cacheSize: 0, undo: [], log: [],
-  loc: { type: "folder", path: "Mods" }, sel: new Set(), anchor: null, active: null,
+  view: APAR.startView || "home", gameOpen: false, cacheDirty: false, cacheSize: 0, undo: [], log: [],
+  libBy: APAR.libBy === "folder" ? "folder" : "type",
+  loc: APAR.libBy === "folder" ? { type: "folder", path: "Mods" } : { type: "cat", cat: "*cas" }, sel: new Set(), anchor: null, active: null,
   f: { q: "", cat: "", creator: "", age: "", seg: null, conf: false, tray: "" },
   segBy: "creator", mode: "grid", zoom: THUMB_SIZES[APAR.thumbSize] || 150,
   showInsp: true, treeQ: "", onlyMerges: false, conf: null, drag: null, checking: null, det: null,
@@ -112,6 +114,7 @@ export function applyAppearance(relayout = true) {
   d.dataset.density = APAR.density;
   d.dataset.titleFont = APAR.titleFont;
   d.dataset.reduceMotion = APAR.reduceMotion ? "1" : "0";
+  d.dataset.ui = APAR.ui === "advanced" ? "advanced" : "simple";
   d.style.setProperty("--text-scale", String(scale));
   d.style.setProperty("--list-row-h", Math.round((compact ? 38 : 46) * Math.max(1, scale * 0.92)) + "px");
   if (relayout && S.view === "explorer" && $("#scroll")) {

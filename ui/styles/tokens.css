@@ -1,8 +1,8 @@
-/* Sistema visual Modshelf: papel washi y tinta sumi en claro, laca negra en oscuro, sello bermellón (OKLCH). */
+/* Sistema visual Modshelf: neutro cálido estilo Windows, acento terracota (OKLCH). */
 :root{
   --text-scale:1;
-  --font-sans:"Segoe UI","Yu Gothic UI","Meiryo UI","MS UI Gothic",Arial,sans-serif;
-  --font-display:"Century","Century Schoolbook",Georgia,"Times New Roman",serif;
+  --font-sans:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-display:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
   --font-title:var(--font-display);
   --font-mono:"Cascadia Mono","Consolas","Courier New",monospace;
 
@@ -12,37 +12,37 @@
   --t-ui:180ms;
 
   /* Tema claro — Papel washi y tinta sumi */
-  --paper:oklch(0.945 0.012 85);
-  --sidebar:oklch(0.912 0.014 82);
-  --panel:oklch(0.985 0.006 85);
-  --panel-head:oklch(0.955 0.010 84);
-  --field:oklch(0.996 0.003 85);
-  --field-ro:oklch(0.948 0.010 84);
-  --hover:oklch(0.922 0.013 83);
-  --line:oklch(0.875 0.014 82);
-  --line-strong:oklch(0.790 0.018 80);
-  --ruled:oklch(0.930 0.011 83);
+  --paper:oklch(0.965 0.004 80);
+  --sidebar:oklch(0.938 0.005 80);
+  --panel:oklch(0.992 0.002 80);
+  --panel-head:oklch(0.976 0.003 80);
+  --field:oklch(0.996 0.002 80);
+  --field-ro:oklch(0.950 0.004 80);
+  --hover:oklch(0.930 0.006 80);
+  --line:oklch(0.885 0.006 80);
+  --line-strong:oklch(0.800 0.008 80);
+  --ruled:oklch(0.945 0.004 80);
   --rule:oklch(0.280 0.008 75);
-  --ink:oklch(0.245 0.008 75);
-  --ink-2:oklch(0.455 0.014 78);
-  --ink-3:oklch(0.515 0.014 78);
-  --ink-off:oklch(0.690 0.012 80);
-  --shu:oklch(0.555 0.168 29);
-  --shu-hover:oklch(0.510 0.165 29);
-  --shu-press:oklch(0.460 0.155 29);
-  --shu-edge:oklch(0.400 0.135 28);
-  --shu-text:oklch(0.505 0.155 29);
-  --on-shu:oklch(0.985 0.008 65);
-  --ai:oklch(0.415 0.085 254);
-  --select-bg:oklch(0.908 0.024 252);
-  --key-face:oklch(0.985 0.006 85);
-  --key-edge:oklch(0.745 0.018 80);
-  --key-press:oklch(0.916 0.013 83);
+  --ink:oklch(0.230 0.010 70);
+  --ink-2:oklch(0.450 0.012 70);
+  --ink-3:oklch(0.515 0.012 70);
+  --ink-off:oklch(0.690 0.010 75);
+  --shu:oklch(0.550 0.150 35);
+  --shu-hover:oklch(0.510 0.145 35);
+  --shu-press:oklch(0.465 0.135 35);
+  --shu-edge:oklch(0.465 0.135 35);
+  --shu-text:oklch(0.500 0.140 35);
+  --on-shu:oklch(0.990 0.005 60);
+  --ai:oklch(0.470 0.110 250);
+  --select-bg:oklch(0.925 0.030 250);
+  --key-face:oklch(0.996 0.002 80);
+  --key-edge:oklch(0.800 0.008 80);
+  --key-press:oklch(0.925 0.006 80);
   --ok-ink:oklch(0.475 0.092 152);--ok-bg:oklch(0.928 0.024 148);--ok-dot:oklch(0.575 0.112 150);
   --warn-ink:oklch(0.510 0.112 72);--warn-bg:oklch(0.935 0.048 85);--warn-dot:oklch(0.720 0.145 78);
   --err-ink:oklch(0.475 0.155 28);--err-bg:oklch(0.925 0.036 28);--err-dot:oklch(0.555 0.170 28);
-  --idle-ink:oklch(0.495 0.014 78);--idle-bg:oklch(0.928 0.011 83);--idle-dot:oklch(0.705 0.014 80);
-  --console-bg:oklch(0.245 0.008 75);--console-ink:oklch(0.905 0.014 84);--code-bg:oklch(0.928 0.013 83);
+  --idle-ink:oklch(0.495 0.014 78);--idle-bg:oklch(0.940 0.005 80);--idle-dot:oklch(0.705 0.014 80);
+  --console-bg:oklch(0.245 0.008 75);--console-ink:oklch(0.905 0.014 84);--code-bg:oklch(0.940 0.005 80);
   --preview-bg:oklch(0.225 0.005 75);--preview-ink:oklch(0.905 0.014 84);
   --logo-bg:var(--ink);--logo-fg:var(--paper);
 
@@ -53,10 +53,10 @@
   --ac-edge:var(--shu-edge);
   --ac-text:var(--shu-text);
   --on-ac:var(--on-shu);
-  --ac-soft:oklch(0.932 0.032 28);
-  --ac-border:oklch(0.750 0.082 28);
+  --ac-soft:oklch(0.945 0.030 40);
+  --ac-border:oklch(0.780 0.080 35);
 
-  /* Alias semánticos (DESIGN.md) y compatibilidad */
+  /* Alias semánticos y compatibilidad */
   --bg-canvas:var(--paper);
   --bg-app:var(--paper);
   --bg-sidebar:var(--sidebar);
@@ -80,11 +80,11 @@
   --blue:var(--ai);--blue-soft:var(--select-bg);--blue-border:oklch(0.715 0.055 253);
   --amber:var(--warn-ink);--amber-soft:var(--warn-bg);--amber-border:var(--warn-dot);
   --danger:var(--err-ink);--danger-solid:var(--err-dot);--danger-soft:var(--err-bg);--danger-border:var(--err-dot);
-  --shadow-sm:none;
-  --shadow-md:0 2px 6px oklch(0.245 0.008 75 / 0.12);
-  --shadow-lg:0 4px 16px oklch(0.245 0.008 75 / 0.22);
-  --radius-xs:2px;--radius-sm:2px;--radius-md:2px;--radius-lg:2px;
-  --topbar-h:46px;--sidebar-w:228px;--focus:0 0 0 2px var(--ai);
+  --shadow-sm:0 1px 2px oklch(0.200 0.010 70 / 0.06);
+  --shadow-md:0 1px 2px oklch(0.200 0.010 70 / 0.06),0 6px 18px oklch(0.200 0.010 70 / 0.08);
+  --shadow-lg:0 2px 6px oklch(0.200 0.010 70 / 0.10),0 16px 40px oklch(0.200 0.010 70 / 0.16);
+  --radius-xs:4px;--radius-sm:5px;--radius-md:7px;--radius-lg:10px;
+  --topbar-h:48px;--sidebar-w:212px;--focus:0 0 0 2px var(--ai);
 
   /* Densidad cómoda */
   --btn-h:30px;--btn-sm-h:25px;--input-h:30px;
@@ -94,48 +94,48 @@
 
 /* Tema oscuro (laca negra — urushi) */
 [data-theme="dark"]{
-  --paper:oklch(0.215 0.005 75);
-  --sidebar:oklch(0.188 0.004 75);
-  --panel:oklch(0.252 0.005 75);
-  --panel-head:oklch(0.232 0.005 75);
-  --field:oklch(0.202 0.004 75);
-  --field-ro:oklch(0.226 0.005 75);
-  --hover:oklch(0.282 0.007 75);
-  --line:oklch(0.322 0.008 75);
-  --line-strong:oklch(0.398 0.010 76);
-  --ruled:oklch(0.274 0.006 75);
+  --paper:oklch(0.205 0.006 70);
+  --sidebar:oklch(0.180 0.005 70);
+  --panel:oklch(0.235 0.006 70);
+  --panel-head:oklch(0.222 0.006 70);
+  --field:oklch(0.195 0.005 70);
+  --field-ro:oklch(0.215 0.005 70);
+  --hover:oklch(0.270 0.007 70);
+  --line:oklch(0.310 0.007 70);
+  --line-strong:oklch(0.385 0.008 70);
+  --ruled:oklch(0.255 0.006 70);
   --rule:oklch(0.910 0.014 84);
-  --ink:oklch(0.925 0.012 85);
-  --ink-2:oklch(0.720 0.014 80);
-  --ink-3:oklch(0.665 0.014 80);
-  --ink-off:oklch(0.505 0.011 78);
-  --shu:oklch(0.575 0.165 29);
-  --shu-hover:oklch(0.618 0.165 30);
-  --shu-press:oklch(0.495 0.150 28);
-  --shu-edge:oklch(0.395 0.125 28);
-  --shu-text:oklch(0.675 0.150 30);
-  --on-shu:oklch(0.980 0.010 65);
-  --ai:oklch(0.720 0.068 253);
-  --select-bg:oklch(0.328 0.032 252);
-  --key-face:oklch(0.278 0.006 75);
-  --key-edge:oklch(0.150 0.004 75);
-  --key-press:oklch(0.315 0.007 75);
+  --ink:oklch(0.930 0.006 80);
+  --ink-2:oklch(0.760 0.010 80);
+  --ink-3:oklch(0.665 0.010 80);
+  --ink-off:oklch(0.500 0.010 78);
+  --shu:oklch(0.640 0.150 38);
+  --shu-hover:oklch(0.680 0.145 38);
+  --shu-press:oklch(0.580 0.140 37);
+  --shu-edge:oklch(0.580 0.140 37);
+  --shu-text:oklch(0.745 0.130 40);
+  --on-shu:oklch(0.170 0.012 40);
+  --ai:oklch(0.730 0.100 250);
+  --select-bg:oklch(0.310 0.045 250);
+  --key-face:oklch(0.255 0.006 70);
+  --key-edge:oklch(0.385 0.008 70);
+  --key-press:oklch(0.290 0.007 70);
   --ok-ink:oklch(0.755 0.088 150);--ok-bg:oklch(0.275 0.028 150);--ok-dot:oklch(0.655 0.105 150);
   --warn-ink:oklch(0.785 0.115 78);--warn-bg:oklch(0.285 0.036 76);--warn-dot:oklch(0.735 0.135 78);
   --err-ink:oklch(0.745 0.132 28);--err-bg:oklch(0.280 0.048 28);--err-dot:oklch(0.625 0.168 28);
-  --idle-ink:oklch(0.720 0.014 80);--idle-bg:oklch(0.278 0.006 75);--idle-dot:oklch(0.520 0.012 78);
-  --console-bg:oklch(0.170 0.004 75);--console-ink:oklch(0.880 0.014 84);--code-bg:oklch(0.295 0.008 75);
+  --idle-ink:oklch(0.720 0.014 80);--idle-bg:oklch(0.255 0.006 70);--idle-dot:oklch(0.520 0.012 78);
+  --console-bg:oklch(0.170 0.004 75);--console-ink:oklch(0.880 0.014 84);--code-bg:oklch(0.270 0.007 70);
   --preview-bg:oklch(0.155 0.004 75);--preview-ink:oklch(0.880 0.014 84);
   --logo-bg:oklch(0.245 0.008 75);--logo-fg:oklch(0.945 0.012 85);
 
   --ac:var(--shu);--ac-hover:var(--shu-hover);--ac-press:var(--shu-press);--ac-edge:var(--shu-edge);
-  --ac-text:var(--shu-text);--on-ac:var(--on-shu);--ac-soft:oklch(0.275 0.045 28);--ac-border:oklch(0.420 0.095 28);
+  --ac-text:var(--shu-text);--on-ac:var(--on-shu);--ac-soft:oklch(0.300 0.050 35);--ac-border:oklch(0.470 0.090 36);
 
   --bg-backdrop:oklch(0.145 0.004 75 / 0.68);
   --purple:oklch(0.740 0.088 296);--purple-soft:oklch(0.280 0.036 296);--purple-border:oklch(0.455 0.075 296);
   --blue:var(--ai);--blue-soft:var(--select-bg);--blue-border:oklch(0.485 0.068 253);
-  --shadow-md:0 2px 8px oklch(0.100 0.003 75 / 0.35);
-  --shadow-lg:0 6px 20px oklch(0.100 0.003 75 / 0.50);
+  --shadow-md:0 1px 2px oklch(0.100 0.003 70 / 0.40),0 6px 18px oklch(0.100 0.003 70 / 0.35);
+  --shadow-lg:0 2px 6px oklch(0.100 0.003 70 / 0.45),0 16px 40px oklch(0.100 0.003 70 / 0.55);
 }
 
 /* Variantes de color de acento (todos >= 4,5:1 AA para texto y sobre botón) */

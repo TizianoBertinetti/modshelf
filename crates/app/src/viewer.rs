@@ -326,8 +326,21 @@ pub fn handle(lookup: impl Fn(usize) -> Option<(PathBuf, Vec<Item>)>, other: Oth
         Err(e) => return fail(e),
     };
     match what {
+        // Niveles de detalle disponibles (0 = el más detallado) y qué texturas extra hay.
+        "lods" => {
+            let body = serde_json::json!({
+                "lods": casp.lod_levels(),
+                "normal": casp.normal().is_some(),
+                "specular": casp.specular().is_some(),
+            });
+            reply(200, "application/json", serde_json::to_vec(&body).unwrap_or_default())
+        }
         "mesh" => {
-            let keys = casp.best_meshes();
+            // El sexto tramo, si viene, es el nivel de detalle pedido (0 = el más detallado).
+            let keys = match u8::try_from(state) {
+                Ok(l) if l > 0 => casp.lod_meshes(l),
+                _ => casp.best_meshes(),
+            };
             if keys.is_empty() {
                 return fail("Esta parte no tiene malla propia (por ejemplo, maquillaje o detalles de piel).");
             }
@@ -350,9 +363,14 @@ pub fn handle(lookup: impl Fn(usize) -> Option<(PathBuf, Vec<Item>)>, other: Oth
             }
             reply(200, "application/octet-stream", encode(meshes))
         }
-        "tex" => {
-            let Some(k) = casp.diffuse() else { return fail("Sin textura principal.") };
-            match texture_png(&mut o, other, k, false) {
+        "tex" | "ntex" | "stex" => {
+            let (k, none) = match what {
+                "ntex" => (casp.normal(), "Esta prenda no trae textura de relieve."),
+                "stex" => (casp.specular(), "Esta prenda no trae textura de brillo."),
+                _ => (casp.diffuse(), "Sin textura principal."),
+            };
+            let Some(k) = k else { return fail(none) };
+            match texture_png(&mut o, other, k, what != "tex") {
                 Ok(png) => reply(200, "image/png", png),
                 Err(e) => fail(&e),
             }

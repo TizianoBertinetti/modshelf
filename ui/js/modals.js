@@ -70,16 +70,16 @@ export async function clearCache() {
 }
 
 /* ------------------------------ Ajustes ------------------------------ */
-const SET = { est: null, prog: null, sys: null };
+export const SET = { est: null, prog: null, sys: null };
 
-function appearanceHTML() {
+export function appearanceHTML() {
   const isDark = resolveTheme(APAR.theme) === "dark";
   const sysRM = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const seg = (id, label, opts, cur) => `<div class="seg-group" role="radiogroup" aria-label="${esc(label)}" data-seg-id="${id}">${opts.map(([v, t]) => `<button type="button" role="radio" aria-checked="${cur === v}" data-ap="${id}" data-val="${v}">${esc(t)}</button>`).join("")}</div>`;
   return `<section class="panel set-sec" aria-label="Apariencia">
-    <div class="panel-h">Apariencia<button type="button" class="btn sm ghost" id="apReset">Restablecer apariencia</button></div>
+    <div class="panel-h">Apariencia<button type="button" class="btn sm ghost" id="apReset">Volver a lo de fábrica</button></div>
     <div class="set-body">
-      <div class="set-row"><div class="set-lbl">Tema</div><div>${seg("theme", "Tema", [["light", "Claro (papel)"], ["dark", "Oscuro (laca)"], ["system", "Según Windows"]], APAR.theme)}</div></div>
+      <div class="set-row"><div class="set-lbl">Tema</div><div>${seg("theme", "Tema", [["light", "Claro"], ["dark", "Oscuro"], ["system", "Según Windows"]], APAR.theme)}</div></div>
       <div class="set-row top"><div class="set-lbl">Color de acento<div class="set-hint">Contraste AA en claro y oscuro</div></div>
         <div class="swatches-ac" role="radiogroup" aria-label="Color de acento" id="apAccents">${ACCENTS.map(a => {
           const col = isDark ? a.dark : a.light, onCol = isDark ? a.onDark : a.onLight;
@@ -88,18 +88,17 @@ function appearanceHTML() {
       <div class="set-row top"><label class="set-lbl" for="apScale">Tamaño del texto</label>
         <div>
           <div class="scale-wrap"><input type="range" id="apScale" min="80" max="150" step="5" value="${APAR.textScale}" aria-label="Tamaño del texto en porcentaje"><span class="scale-val" id="apScaleVal">${APAR.textScale} %</span></div>
-          <div class="scale-preview" aria-hidden="true"><div class="pv-t">Vista previa de títulos</div><div class="pv-b">Así se lee el texto común en paneles y diálogos.</div><div class="pv-m">Merged_1_Female_Clothing_01.package · 248,4 MB</div></div>
+          <div class="scale-preview" aria-hidden="true"><div class="pv-t">Vista previa de títulos</div><div class="pv-b">Así se lee el texto común en paneles y diálogos.</div><div class="pv-m adv">Merged_1_Female_Clothing_01.package · 248,4 MB</div></div>
         </div></div>
-      <div class="set-row"><div class="set-lbl">Densidad</div><div>${seg("density", "Densidad", [["comfortable", "Cómoda"], ["compact", "Compacta"]], APAR.density)}</div></div>
+      <div class="set-row adv"><div class="set-lbl">Densidad</div><div>${seg("density", "Densidad", [["comfortable", "Cómoda"], ["compact", "Compacta"]], APAR.density)}</div></div>
       <div class="set-row"><div class="set-lbl">Miniaturas de la grilla</div><div>${seg("thumbSize", "Tamaño de las miniaturas", [["sm", "Chico"], ["md", "Mediano"], ["lg", "Grande"]], APAR.thumbSize)}</div></div>
-      <div class="set-row"><div class="set-lbl">Letra de los títulos</div><div>${seg("titleFont", "Letra de los títulos", [["century", "Century"], ["segoe", "Segoe UI"]], APAR.titleFont)}</div></div>
       <div class="set-row"><label class="set-lbl" for="apMotion">Movimiento reducido</label>
         <div><label class="toggle"><input type="checkbox" id="apMotion" ${APAR.reduceMotion ? "checked" : ""}>Sin animaciones ni transiciones</label>${sysRM ? '<div class="set-hint">※ Windows ya tiene activada la preferencia de movimiento reducido y Modshelf la respeta.</div>' : ""}</div></div>
     </div></section>`;
 }
 export function syncSettingsAppearanceUI() {
-  const m = $("#modal");
-  if (!m || m.dataset.kind !== "settings" || !$("#backdrop").classList.contains("show")) return;
+  const m = $("#setPage");
+  if (!m) return;
   const isDark = resolveTheme(APAR.theme) === "dark";
   $$("[data-ap]", m).forEach(b => b.setAttribute("aria-checked", String(APAR[b.dataset.ap] === b.dataset.val)));
   $$("[data-ac]", m).forEach(b => {
@@ -113,7 +112,7 @@ export function syncSettingsAppearanceUI() {
   if (sv) sv.textContent = APAR.textScale + " %";
   if (mo) mo.checked = !!APAR.reduceMotion;
 }
-function wireSettingsAppearance(root) {
+export function wireSettingsAppearance(root) {
   const setSeg = (key, val) => {
     APAR[key] = val;
     if (key === "thumbSize") { S.zoom = THUMB_SIZES[val] || 150; const z = $("#zoom"); if (z) z.value = S.zoom; }
@@ -157,7 +156,7 @@ function wireSettingsAppearance(root) {
     toast("Apariencia restablecida");
   };
 }
-function settingsThumbsHTML(s) {
+export function settingsThumbsHTML(s) {
   if (!s) return "";
   const e = SET.est, drive = s.appDrive || "el disco del sistema";
   const size = e ? `Ocupa unos <b>${fmt(e.bytes)}</b> (${e.count.toLocaleString("es")} miniaturas, una por ítem).` : "Calculando cuánto ocuparía…";
@@ -171,7 +170,7 @@ function settingsThumbsHTML(s) {
       ${state ? `<div class="d" style="margin-top:6px">${state}</div>` : ""}</div>
       <label class="toggle" style="flex:none"><input type="checkbox" id="setThumbs" ${s.thumbsOnSsd ? "checked" : ""}>Activada</label></div></div></section>`;
 }
-function wireSettingsThumbs() {
+export function wireSettingsThumbs() {
   const cb = $("#setThumbs");
   if (!cb) return;
   cb.onchange = async ev => {
@@ -188,26 +187,6 @@ async function refreshSettingsThumbs() {
   const wrap = $("#setThumbsWrap");
   if (!TAURI || !wrap) return;
   try { SET.sys = await TAURI.core.invoke("get_settings"); wrap.innerHTML = settingsThumbsHTML(SET.sys); wireSettingsThumbs(); } catch {}
-}
-export async function openSettings() {
-  let s = null;
-  if (TAURI) {
-    try { s = await TAURI.core.invoke("get_settings"); SET.sys = s; }
-    catch (e) { toast("No se pudieron leer los ajustes del sistema: " + e); }
-  }
-  openModal(`<div class="modal-h"><h2>Ajustes</h2><p>Los cambios de apariencia se aplican al momento y quedan guardados.</p></div><div class="modal-b">
-   ${appearanceHTML()}
-   <div id="setThumbsWrap">${settingsThumbsHTML(s)}</div>
-   </div><div class="modal-f"><span></span><button class="btn" data-close>Cerrar</button></div>`, { wide: true, keep: true, kind: "settings" });
-  wireSettingsAppearance($("#modal"));
-  wireSettingsThumbs();
-  if (TAURI && s && !SET.est) {
-    TAURI.core.invoke("thumb_estimate").then(x => {
-      SET.est = x;
-      const wrap = $("#setThumbsWrap");
-      if (wrap && SET.sys) { wrap.innerHTML = settingsThumbsHTML(SET.sys); wireSettingsThumbs(); }
-    }).catch(() => {});
-  }
 }
 export function wireThumbEvents() {
   if (!TAURI) return;
@@ -231,12 +210,15 @@ function palItems(q) {
   q = q.trim().toLowerCase();
   const out = [];
   const acts = [
-    ["Ir al centro de control", "", "Alt+1", () => hooks.go?.("home")],
-    ["Ir al explorador", "", "Alt+2", () => hooks.go?.("explorer")],
-    ["Ir a conflictos", "", "Alt+3", () => hooks.go?.("conflicts")],
-    ["Ir a Tray", "", "Alt+4", () => hooks.go?.("tray")],
-    ["Ir a Descubrir", "", "Alt+5", () => hooks.go?.("catalog")],
-    ["Combinar archivos", "Asistente paso a paso", "Ctrl+M", () => hooks.openWizard?.(), true],
+    ["Ir a Inicio", "", "Alt+1", () => hooks.go?.("home")],
+    ["Ir a la Biblioteca", "", "Alt+2", () => hooks.go?.("explorer")],
+    ["Ir a Revisar", "Repetidos y cosas que pueden fallar", "Alt+3", () => hooks.go?.("conflicts")],
+    ["Ir a Sims y lotes", "", "Alt+4", () => hooks.go?.("tray")],
+    ["Ir a Descargas", "", "Alt+5", () => hooks.go?.("catalog")],
+    ["Ir a Ordenar y acelerar", "Juntar, instalar y herramientas", "Alt+6", () => hooks.go?.("tools")],
+    ["Ir al Historial", "Cambios y copias de seguridad", "Alt+7", () => hooks.go?.("hist")],
+    ["Abrir Ajustes", "Tema, modo de uso y carpetas", "", () => hooks.go?.("set")],
+    ["Juntar archivos", "Combinar varios .package en uno, paso a paso", "Ctrl+M", () => hooks.openWizard?.(), true],
     ["Instalar mods", "Soltá o elegí .zip, .rar, .7z, .package o .ts4script", "Ctrl+I", () => hooks.go?.("install")],
     ["Borrar localthumbcache.package", fmt(S.cacheSize), "", clearCache, true],
     ["Deshacer", S.undo.length ? S.undo.at(-1).label : "Nada para deshacer", "Ctrl+Z", undo],
