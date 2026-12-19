@@ -77,7 +77,7 @@ export const CT = { tab: 2, q: "", cls: "", cat: "", onlyDl: false, mods: [], to
 export const V = { list: [], cols: 1, rowH: 200, rows: 0, gap: 12, head: 30 };
 
 export const APAR_KEY = "modshelf-apariencia";
-export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home" };
+export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home", notifyDl: true };
 export const THUMB_SIZES = { sm: 120, md: 150, lg: 210 };
 export const isSimple = () => APAR.ui !== "advanced";
 export const ACCENTS = [
@@ -315,6 +315,13 @@ export function toast(msg, opts = {}) {
   const span = document.createElement("span");
   span.textContent = msg;
   el.appendChild(span);
+  if (opts.action) {
+    const b = document.createElement("button");
+    b.className = "btn sm";
+    b.textContent = opts.action.label;
+    b.onclick = () => { el.remove(); opts.action.fn(); };
+    el.appendChild(b);
+  }
   if (opts.undo) {
     const entry = S.undo.at(-1);
     const b = document.createElement("button");
@@ -331,7 +338,7 @@ export function toast(msg, opts = {}) {
   const box = $("#toasts");
   box.appendChild(el);
   while (box.children.length > 3) box.firstElementChild.remove();
-  setTimeout(() => el.remove(), opts.undo ? 7000 : 4000);
+  setTimeout(() => el.remove(), opts.undo || opts.action ? 8000 : 4000);
 }
 export function blocked() {
   if (S.gameOpen) { toast("Cerrá Los Sims 4 para hacer cambios en tus mods."); return true; }

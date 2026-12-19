@@ -199,12 +199,15 @@ pub fn handle(lookup: impl Fn(usize) -> Option<(PathBuf, Vec<Item>)>, other: Oth
     let mut parts: Vec<&str> = req.uri().path().trim_matches('/').split('/').collect();
     // `/pose/<au|cu|pu>/<forma>/...`: mallas de un Sim con su forma de cara y cuerpo
     // (la que guardó `sim_outfit`, o `-`) y los brazos bajos.
-    let (want_pose, shape) = match parts[..] {
+    // `<rig>` puede llevar la pose: `au~jarra`, `au~saludo` (sin nada, brazos relajados).
+    let (want_pose, shape, pose_kind) = match parts[..] {
         ["pose", rig, shape, ..] => {
             parts.drain(..3);
-            (Some(rig), crate::pose::shape(shape))
+            let (rig, kind) = rig.split_once('~').unwrap_or((rig, "relax"));
+            let Some(kind) = crate::pose::Pose::from_name(kind) else { return fail("Pose desconocida.") };
+            (Some(rig), crate::pose::shape(shape), kind)
         }
-        _ => (None, None),
+        _ => (None, None, crate::pose::Pose::Relax),
     };
     let rig = want_pose.and_then(crate::pose::rig);
     if want_pose.is_some() && rig.is_none() {
@@ -213,7 +216,7 @@ pub fn handle(lookup: impl Fn(usize) -> Option<(PathBuf, Vec<Item>)>, other: Oth
     let encode = |mut m: Vec<dbpf::Mesh>| {
         if let Some(r) = &rig {
             let none = crate::pose::Shape::default();
-            crate::pose::shape_and_pose(&mut m, r, shape.as_deref().unwrap_or(&none), true);
+            crate::pose::shape_and_pose(&mut m, r, shape.as_deref().unwrap_or(&none), Some(pose_kind));
         }
         encode(&m)
     };

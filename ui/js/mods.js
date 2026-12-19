@@ -1,5 +1,5 @@
 /* ============================== Activar / desactivar, perfiles y copias exactas ============================== */
-import { $, $$, TAURI, S, esc, fmt, plural, toast, pushUndo, blocked, changed, hooks } from "./state.js";
+import { $, $$, TAURI, S, D, esc, fmt, plural, toast, pushUndo, blocked, changed, hooks } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 
 const base = r => r.split("\\").pop();
@@ -112,4 +112,118 @@ export async function openDuplicates() {
       toast(`Listo: ${plural(r.moved.length, "copia sacada", "copias sacadas")}`, { undo: true });
     } catch (e) { toast("No se pudo: " + e); go.disabled = false; go.textContent = "Reintentar"; }
   };
+}
+
+/* ------------------------------ Asistente 50/50 ------------------------------ */
+const ffBar = st => { const n = st.step - 1 + st.stepsLeft; return `<div class="ff-steps" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i class="${i < st.step ? "on" : ""}"></i>`).join("")}</div>`; };
+
+function ffStep(st) {
+  const n = st.step - 1 + st.stepsLeft;
+  openModal(`<div class="modal-h"><h2>${st.confirm ? "Última prueba" : `Prueba ${st.step} de unas ${n}`}</h2></div><div class="modal-b">
+    ${ffBar(st)}
+    <p class="ff-big">Abrí Los Sims 4 y fijate si el problema sigue.</p>
+    <div class="ff-box">${st.confirm
+      ? `Ahora solo está desactivado el sospechoso: <b class="mono">${esc(base(st.suspect[0]))}</b>${st.suspect.length > 1 ? ` y ${plural(st.suspect.length - 1, "archivo más", "archivos más")}` : ""}. Si el problema ya no pasa, es este.`
+      : `Desactivamos <b>${plural(st.off, "archivo", "archivos")}</b> para esta prueba. Quedan <b>${st.left.toLocaleString("es")}</b> sospechosos de ${st.total.toLocaleString("es")}.`}</div>
+    <p class="muted">Cuando termines, <b>cerrá el juego</b> y contestá:</p>
+    <div class="ff-ans"><button class="btn" id="ffYes" data-write data-real>Sí, sigue el problema</button><button class="btn" id="ffNo" data-write data-real>No, ya no pasa</button></div></div>
+    <div class="modal-f"><button class="btn ghost" id="ffStop" data-write data-real>Terminar y dejar todo como estaba</button><button class="btn" data-close>Seguir después</button></div>`, { keep: true });
+  const busy = t => $$(".modal button").forEach(b => { b.disabled = true; if (b === t) b.textContent = "Moviendo archivos…"; });
+  const answer = async (broken, b) => {
+    if (blocked()) return;
+    busy(b);
+    try {
+      const r = await TAURI.core.invoke("bisect_answer", { broken });
+      lib(r.library); changed();
+      if (r.status) ffStep(r.status); else ffDone(r.found);
+    } catch (e) { toast("No se pudo: " + e); ffStep(st); }
+  };
+  $("#ffYes").onclick = e => answer(true, e.currentTarget);
+  $("#ffNo").onclick = e => answer(false, e.currentTarget);
+  $("#ffStop").onclick = async e => {
+    if (blocked()) return;
+    busy(e.currentTarget);
+    try { lib(await TAURI.core.invoke("bisect_stop")); changed(); closeModal(); toast("Listo: todo quedó como estaba antes de buscar"); }
+    catch (err) { toast("No se pudo: " + err); ffStep(st); }
+  };
+}
+
+function ffDone(found) {
+  if (!found.length) {
+    openModal(`<div class="modal-h"><h2>No parece ser un mod</h2></div><div class="modal-b">
+      <p>Con el último sospechoso desactivado el problema seguía, así que probablemente no lo causa un mod: puede ser el juego, la partida guardada o la caché.</p>
+      <p class="muted">Ya volvimos a activar todo. Podés probar borrar la caché de miniaturas desde Herramientas o reparar el juego desde EA app o Steam.</p></div>
+      <div class="modal-f"><button class="btn primary" data-close>Entendido</button></div>`);
+    return;
+  }
+  openModal(`<div class="modal-h"><h2>Lo encontramos</h2></div><div class="modal-b">
+    <p class="ff-big">El problema viene de:</p>
+    <div class="ff-box"><b class="mono">${esc(found[0])}</b>${found.length > 1 ? `<br><span class="muted">y ${plural(found.length - 1, "archivo más que va con él", "archivos más que van con él")}</span>` : ""}</div>
+    <p class="muted">Ya volvimos a activar todo lo demás. Conviene buscar una versión nueva en la página del creador. ¿Qué hacemos mientras tanto?</p></div>
+    <div class="modal-f"><button class="btn" data-close>Dejarlo activo</button><button class="btn primary" id="ffKeepOff" data-write data-real>Dejarlo desactivado</button></div>`);
+  $("#ffKeepOff").onclick = async () => { closeModal(); await setEnabled(found, false); };
+}
+
+export async function openBisect() {
+  try {
+    const st = await TAURI.core.invoke("bisect_status");
+    if (st) { ffStep(st); return; }
+  } catch (e) { toast(String(e)); return; }
+  openModal(`<div class="modal-h"><h2>Buscar el mod que causa un problema</h2></div><div class="modal-b"><p class="muted">Contando tus mods…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
+  let files = 0, units = 0;
+  try { [files, units] = await TAURI.core.invoke("bisect_preview"); } catch (e) { toast(String(e)); closeModal(); return; }
+  const steps = Math.ceil(Math.log2(Math.max(units, 2))) + 1;
+  openModal(`<div class="modal-h"><h2>Buscar el mod que causa un problema</h2></div><div class="modal-b">
+    <p>Vamos a desactivar la mitad de tus mods, vos abrís el juego y nos contás si el problema sigue. Repetimos con la mitad sospechosa hasta encontrarlo.</p>
+    <div class="ff-box"><b>Unas ${steps} pruebas</b> para ${plural(files, "archivo", "archivos")}. Nada se borra: al terminar todo vuelve como estaba.</div>
+    <p class="muted">Los mods de juego se mueven con su carpeta entera, para no separar un script de sus archivos. Lo que ya tenías desactivado no se toca. Podés cerrar Modshelf entre prueba y prueba: la búsqueda sigue donde la dejaste.</p></div>
+    <div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="ffGo" data-write data-real ${units < 2 ? "disabled" : ""}>Empezar</button></div>`);
+  $("#ffGo").onclick = async () => {
+    if (blocked()) return;
+    $("#ffGo").disabled = true; $("#ffGo").textContent = "Desactivando la mitad…";
+    try { const r = await TAURI.core.invoke("bisect_start"); lib(r.library); changed(); ffStep(r.status); }
+    catch (e) { toast("No se pudo empezar: " + e); closeModal(); }
+  };
+}
+
+/** Al abrir la app: si quedó una búsqueda a medias, retomarla. */
+export async function resumeBisect() {
+  try { const st = await TAURI?.core.invoke("bisect_status"); if (st) ffStep(st); } catch {}
+}
+
+/* ------------------------------ Sims al azar ------------------------------ */
+/** Permite o impide que el juego use estas prendas al crear Sims al azar. */
+export function openRandom(items) {
+  const cas = items.filter(i => i.cat !== "Objetos" && i.kind !== "obj");
+  if (!cas.length) { toast("Elegí prendas: los objetos no se usan en Sims al azar"); return; }
+  const n = cas.length === 1 ? `«${esc(cas[0].short)}»` : plural(cas.length, "prenda", "prendas");
+  openModal(`<div class="modal-h"><h2>Sims al azar</h2></div><div class="modal-b">
+    <p>Cuando el juego crea Sims solo (vecinos, Sims de la calle, el botón de dados del CAS) puede ponerles ${n}. Elegí si querés que la siga usando.</p>
+    <p class="muted">Vos podés seguir usándola en el CAS igual. Se cambia una marca dentro del archivo; el original queda en Modshelf_Backups y se puede deshacer desde el Historial.</p></div>
+    <div class="modal-f"><button class="btn" data-close>Cancelar</button><div style="display:flex;gap:8px"><button class="btn" id="rndOn" data-write data-real>Permitir otra vez</button><button class="btn primary" id="rndOff" data-write data-real>No usar en Sims al azar</button></div></div>`);
+  const go = async allow => {
+    if (blocked()) return;
+    $$(".modal button").forEach(b => b.disabled = true);
+    const byFile = new Map();
+    for (const it of cas) { const m = D.merges.get(it.merge); if (!m) continue; if (!byFile.has(m.p)) byFile.set(m.p, []); byFile.get(m.p).push(it.tgi); }
+    const done = [], fails = [];
+    let parts = 0;
+    for (const [p, roots] of byFile) {
+      try { const r = await TAURI.core.invoke("set_random", { p, roots, allow }); done.push(r); parts += r.changed; }
+      catch (e) { fails.push(String(e)); }
+    }
+    closeModal();
+    if (done.length) {
+      changed();
+      const rels = done.map(r => r.rel);
+      pushUndo(`${allow ? "permitir" : "no usar"} en Sims al azar ${plural(cas.length, "prenda", "prendas")}`, async () => {
+        try { await TAURI.core.invoke("undo_change", { restores: done.map(r => [r.rel, r.backup]), created: [] }); await hooks.refreshFiles?.(rels); }
+        catch (e) { toast("No se pudo deshacer: " + e); }
+      });
+      await hooks.refreshFiles?.(rels);
+      toast(`${allow ? "El juego vuelve a usar" : "El juego ya no usa"} ${n} en Sims al azar (${plural(parts, "color", "colores")})${fails.length ? `. Algunas no se pudieron: ${fails[0]}` : ""}`, { undo: true });
+    } else toast("No se pudo: " + (fails[0] || "sin cambios"));
+  };
+  $("#rndOff").onclick = () => go(false);
+  $("#rndOn").onclick = () => go(true);
 }

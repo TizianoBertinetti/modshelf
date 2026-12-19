@@ -92,6 +92,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("thumb", move |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -119,6 +120,7 @@ fn main() {
             commands::edit::game_running,
             commands::edit::reveal,
             commands::edit::remove_items,
+            commands::edit::set_random,
             commands::edit::undo_change,
             commands::edit::plan_merge,
             commands::edit::merge_files,
@@ -151,6 +153,13 @@ fn main() {
             commands::mods_state::apply_profile,
             commands::mods_state::find_exact_duplicates,
             commands::mods_state::remove_exact_duplicates,
+            commands::mods_state::bisect_status,
+            commands::mods_state::bisect_preview,
+            commands::mods_state::bisect_start,
+            commands::mods_state::bisect_answer,
+            commands::mods_state::bisect_stop,
+            commands::update::check_update,
+            commands::update::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Modshelf");

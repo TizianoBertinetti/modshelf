@@ -277,3 +277,183 @@ pub async fn remove_exact_duplicates(state: State<'_, AppState>) -> AppResult<Du
         moved: moved.into_iter().map(|(r, b)| (r, b.display().to_string())).collect(),
     })
 }
+
+// ---------------------------------------------------------------- Asistente 50/50
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BisectDto {
+    /// Prueba actual (empieza en 1).
+    pub step: u32,
+    pub steps_left: u32,
+    pub total: usize,
+    /// Unidades sospechosas que quedan.
+    pub left: usize,
+    /// Archivos desactivados en esta prueba.
+    pub off: usize,
+    pub confirm: bool,
+    /// Para la confirmación: la sospechosa.
+    pub suspect: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BisectStep {
+    pub status: Option<BisectDto>,
+    /// Al terminar: archivos culpables (vacío si no era un mod).
+    pub found: Option<Vec<String>>,
+    pub library: LibraryDto,
+}
+
+fn bisect_path(state: &AppState) -> AppResult<PathBuf> {
+    let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
+    Ok(app_dir()
+        .ok_or("Sin carpeta de datos")?
+        .join(format!("cincuenta-{}.json", folder_tag(&mods))))
+}
+
+fn load_bisect(state: &AppState) -> AppResult<Option<s4core::bisect::Bisect>> {
+    let p = bisect_path(state)?;
+    Ok(std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+}
+
+fn save_bisect(state: &AppState, b: Option<&s4core::bisect::Bisect>) -> AppResult<()> {
+    let p = bisect_path(state)?;
+    match b {
+        Some(b) => {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            let data = serde_json::to_vec(b).map_err(|e| AppError::Message(format!("No se pudo guardar: {e}")))?;
+            std::fs::write(p, data)?;
+        }
+        None => {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+fn bisect_dto(b: &s4core::bisect::Bisect) -> BisectDto {
+    BisectDto {
+        step: b.step + 1,
+        steps_left: b.steps_left(),
+        total: b.total,
+        left: b.cand.len(),
+        off: b.off().len(),
+        confirm: b.confirm,
+        suspect: if b.confirm { b.cand[0].clone() } else { Vec::new() },
+    }
+}
+
+/// Pasa de tener `from` desactivados a tener `to` desactivados, moviendo solo la diferencia.
+async fn switch_off(state: &AppState, from: Vec<String>, to: Vec<String>) -> AppResult<LibraryDto> {
+    ensure_game_closed()?;
+    let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
+    let off = off_root(state)?;
+    let a: BTreeSet<String> = from.into_iter().collect();
+    let b: BTreeSet<String> = to.into_iter().collect();
+    let on_again: Vec<String> = a.difference(&b).cloned().collect();
+    let off_now: Vec<String> = b.difference(&a).cloned().collect();
+    std::fs::create_dir_all(&off)?;
+    for r in on_again.iter().chain(&off_now) {
+        validate_target_in_mods(&mods, r)?;
+    }
+    let (m2, o2, e2, d2) = (mods.clone(), off.clone(), on_again.clone(), off_now.clone());
+    blocking(move || {
+        if !e2.is_empty() {
+            s4core::disable::enable(&m2, &o2, &e2)?;
+        }
+        if !d2.is_empty() {
+            if let Err(e) = s4core::disable::disable(&m2, &o2, &d2) {
+                // Volver a dejar todo como antes de esta prueba.
+                if !e2.is_empty() {
+                    let _ = s4core::disable::disable(&m2, &o2, &e2);
+                }
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let changed: Vec<String> = on_again.into_iter().chain(off_now).collect();
+    refresh(state, &changed)
+}
+
+#[tauri::command]
+pub fn bisect_status(state: State<'_, AppState>) -> AppResult<Option<BisectDto>> {
+    Ok(load_bisect(&state)?.as_ref().map(bisect_dto))
+}
+
+/// Cuántas unidades entrarían en el asistente (para el texto de "antes de empezar").
+#[tauri::command]
+pub async fn bisect_preview(state: State<'_, AppState>) -> AppResult<(usize, usize)> {
+    let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
+    blocking(move || {
+        let files: Vec<String> = s4core::disable::list_disabled(&mods).into_iter().map(|(r, _)| r).collect();
+        let n = files.len();
+        Ok((n, s4core::bisect::units(files).len()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn bisect_start(state: State<'_, AppState>) -> AppResult<BisectStep> {
+    ensure_game_closed()?;
+    if load_bisect(&state)?.is_some() {
+        return Err("Ya hay una búsqueda en curso.".into());
+    }
+    let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
+    let files: Vec<String> = blocking(move || {
+        Ok(s4core::disable::list_disabled(&mods)
+            .into_iter()
+            .map(|(r, _)| r)
+            .filter(|r| !r.to_ascii_lowercase().contains(".modshelf-tmp"))
+            .collect())
+    })
+    .await?;
+    let b = s4core::bisect::Bisect::new(s4core::bisect::units(files))
+        .ok_or("Hacen falta al menos dos mods activos para buscar.")?;
+    save_bisect(&state, Some(&b))?;
+    let library = match switch_off(&state, Vec::new(), b.off()).await {
+        Ok(l) => l,
+        Err(e) => {
+            save_bisect(&state, None)?;
+            return Err(e);
+        }
+    };
+    Ok(BisectStep { status: Some(bisect_dto(&b)), found: None, library })
+}
+
+/// `broken`: ¿el problema sigue con esta mitad desactivada?
+#[tauri::command]
+pub async fn bisect_answer(state: State<'_, AppState>, broken: bool) -> AppResult<BisectStep> {
+    let mut b = load_bisect(&state)?.ok_or("No hay ninguna búsqueda en curso.")?;
+    let before = b.off();
+    let verdict = b.answer(broken);
+    let after = if verdict.is_some() { Vec::new() } else { b.off() };
+    let library = switch_off(&state, before, after).await?;
+    match verdict {
+        None => {
+            save_bisect(&state, Some(&b))?;
+            Ok(BisectStep { status: Some(bisect_dto(&b)), found: None, library })
+        }
+        Some(v) => {
+            save_bisect(&state, None)?;
+            let found = match v {
+                s4core::bisect::Verdict::Found(f) => f,
+                s4core::bisect::Verdict::NotFound => Vec::new(),
+            };
+            Ok(BisectStep { status: None, found: Some(found), library })
+        }
+    }
+}
+
+/// Termina antes de tiempo: vuelve a activar lo que el asistente desactivó.
+#[tauri::command]
+pub async fn bisect_stop(state: State<'_, AppState>) -> AppResult<LibraryDto> {
+    let b = load_bisect(&state)?.ok_or("No hay ninguna búsqueda en curso.")?;
+    let library = switch_off(&state, b.off(), Vec::new()).await?;
+    save_bisect(&state, None)?;
+    Ok(library)
+}

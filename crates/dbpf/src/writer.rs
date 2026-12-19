@@ -174,6 +174,15 @@ impl StreamWriter {
         Ok(())
     }
 
+    /// Agrega un recurso nuevo o modificado.
+    pub fn add(&mut self, r: &RawResource) -> Result<()> {
+        self.offsets.push(self.pos);
+        self.out.write_all(&r.data)?;
+        self.pos += r.data.len() as u64;
+        self.metas.push(EntryMeta { key: r.key, disk_size: r.data.len() as u32, mem_size: r.mem_size, compression: r.compression });
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.metas.len()
     }

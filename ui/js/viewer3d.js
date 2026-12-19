@@ -463,8 +463,8 @@ export async function open3D(it) {
      <div class="vx-skins" role="group" aria-label="Tono de piel"><span class="muted">Tono de piel</span><div>${SKINS.map((s, i) => `<button data-vskin="${i}" aria-pressed="${i === VP.skin}" title="${s.label}" aria-label="Piel ${s.label}" style="background:rgb(${s.c.map(x => Math.round(x * 255)).join(",")})"></button>`).join("")}</div></div>
    </section>
    <section class="vx-sec" id="vxPoseSec"><h3>Pose</h3>
-     <div class="seg-group" role="group" aria-label="Pose" id="vxPose"><button data-vpose="ref" aria-pressed="${VP.pose !== "relax"}">Brazos abiertos</button><button data-vpose="relax" aria-pressed="${VP.pose === "relax"}">Relajada</button></div>
-     <p class="vx-note">«Relajada» baja los brazos, como cuando el Sim está parado en el juego.</p>
+     <div class="seg-group vx-poses" role="group" aria-label="Pose" id="vxPose">${POSES.map(([k, n]) => `<button data-vpose="${k}" aria-pressed="${(VP.pose || "ref") === k}">${n}</button>`).join("")}</div>
+     <p class="vx-note">«Brazos abiertos» es como viene la prenda; las otras poses sirven para ver mangas, axilas y cómo cae la tela.</p>
    </section>
    <section class="vx-sec" id="vxTry"><h3>Probador</h3><p class="vx-note">Combiná esta prenda con otras de tu biblioteca.</p><div class="vx-try" id="vxTryRows"></div></section>
    <section class="vx-sec adv" id="vxMesh"><h3>Malla y texturas</h3>
@@ -481,7 +481,7 @@ export async function open3D(it) {
   let set = setOfAg(ag);
   const tryOn = {};
   const skipOf = () => [...new Set([info.bodyType, ...Object.keys(tryOn).map(Number)].flatMap(bt => SKIP[bt] || []))];
-  const pre = () => VP.pose === "relax" && set ? `/pose/${RIG_OF[set]}/-` : "";
+  const pre = () => VP.pose && VP.pose !== "ref" && set ? `/pose/${RIG_OF[set]}${VP.pose === "relax" ? "" : "~" + VP.pose}/-` : "";
   const onSkin = [5, 6, 7, 8].includes(info.bodyType);
   const showBody = $("#vxShowBody");
   v.setSkinColor(SKINS[VP.skin]?.c || SKINS[2].c);
@@ -548,17 +548,33 @@ export async function open3D(it) {
   let tryTok = 0;
   const slots = TRY_SLOTS.filter(([bt]) => bt !== info.bodyType && !(info.bodyType === 5 && (bt === 6 || bt === 7)));
   const ageOk = x => !set || !x.ages || !x.ages.length || x.ages.some(a => AGE_OF_SET[set]?.includes(a));
+  // Cada espacio es un buscador (lista desplegable con texto): sirve con miles de prendas.
+  const byLabel = {};
   const rows = slots.map(([bt, label, cat]) => {
-    const opts = [...D.items.values()].filter(x => x.cat === cat && x.kind !== "obj" && ageOk(x)).sort((a, b) => a.short.localeCompare(b.short, "es")).slice(0, 400);
-    return opts.length ? `<label><span class="muted">${label}</span><select class="select" data-vtry="${bt}"><option value="">Sin elegir</option>${opts.map(x => `<option value="${esc(x.id)}">${esc(x.short)}</option>`).join("")}</select></label>` : "";
+    const opts = [...D.items.values()].filter(x => x.cat === cat && x.kind !== "obj" && ageOk(x)).sort((a, b) => a.short.localeCompare(b.short, "es"));
+    if (!opts.length) return "";
+    const map = byLabel[bt] = new Map();
+    for (const x of opts) {
+      let l = x.creator ? `${x.short} · ${x.creator}` : x.short;
+      for (let n = 2; map.has(l); n++) l = `${x.short} · ${x.creator || ""} (${n})`;
+      map.set(l, x.id);
+    }
+    return `<label><span class="muted">${label}</span><input class="input" type="search" list="vxTryL${bt}" data-vtry="${bt}" placeholder="Buscar entre ${opts.length.toLocaleString("es")}" aria-label="${label}: buscar una prenda para combinar"><datalist id="vxTryL${bt}">${[...map.keys()].map(l => `<option value="${esc(l)}"></option>`).join("")}</datalist></label>`;
   }).join("");
   $("#vxTryRows").innerHTML = rows || '<p class="vx-note">No hay otras prendas en tu biblioteca para combinar con esta edad.</p>';
-  $$("[data-vtry]").forEach(sel => sel.onchange = () => {
-    const bt = +sel.dataset.vtry;
-    if (sel.value) tryOn[bt] = D.items.get(sel.value); else delete tryOn[bt];
-    if (bt === 5) { delete tryOn[6]; delete tryOn[7]; } else if (bt === 6 || bt === 7) delete tryOn[5];
-    $$("[data-vtry]").forEach(o => { if (!tryOn[+o.dataset.vtry]) o.value = ""; });
-    loadBase(); loadTry();
+  $$("[data-vtry]").forEach(inp => {
+    const pick = () => {
+      const bt = +inp.dataset.vtry, id = byLabel[bt]?.get(inp.value.trim());
+      if (inp.value.trim() && !id) return; // todavía escribiendo
+      if ((inp.dataset.cur || "") === (id || "")) return; // ya estaba elegida
+      inp.dataset.cur = id || "";
+      if (id) tryOn[bt] = D.items.get(id); else delete tryOn[bt];
+      if (id && bt === 5) { delete tryOn[6]; delete tryOn[7]; } else if (id && (bt === 6 || bt === 7)) delete tryOn[5];
+      $$("[data-vtry]").forEach(o => { if (!tryOn[+o.dataset.vtry]) { o.value = ""; o.dataset.cur = ""; } });
+      loadBase(); loadTry();
+    };
+    inp.addEventListener("change", pick);
+    inp.addEventListener("input", () => { if (byLabel[+inp.dataset.vtry]?.has(inp.value.trim()) || !inp.value) pick(); });
   });
   $$("[data-vpose]").forEach(b => b.onclick = () => {
     VP.pose = b.dataset.vpose; saveVP();
@@ -590,6 +606,7 @@ const SKIP = { 3: ["head"], 5: ["top", "bottom"], 6: ["top"], 7: ["bottom"], 8: 
 /** Esqueleto del juego para cada cuerpo base (para la pose relajada). */
 const RIG_OF = { yf: "au", ym: "au", cu: "cu", pu: "pu", iu: "iu" };
 const AGE_OF_SET = { yf: ["Adolescente", "Joven adulto", "Adulto", "Anciano"], ym: ["Adolescente", "Joven adulto", "Adulto", "Anciano"], cu: ["Niño"], pu: ["Niño pequeño"], iu: ["Lactante"] };
+const POSES = [["ref", "Brazos abiertos"], ["relax", "Relajada"], ["jarra", "Manos en la cintura"], ["saludo", "Saludando"]];
 const TRY_SLOTS = [[2, "Pelo", "Pelo"], [5, "Entero", "Cuerpo entero"], [6, "Arriba", "Partes de arriba"], [7, "Abajo", "Partes de abajo"], [8, "Calzado", "Calzado"]];
 
 /* ------------------------------ Comparar dos prendas ------------------------------ */
@@ -606,7 +623,20 @@ async function loadCasInto(v, it, el) {
   el.hidden = true;
   return st;
 }
+async function loadObjInto(v, it, el) {
+  const key = it.tgi.split(":").join("/");
+  v.setScene(VP.scene); v.setFloor(VP.floor !== false);
+  const ms = parseMeshes(await c3get(`/obj/${it.p}/${key}`));
+  const imgs = await Promise.all(ms.map((_, i) => c3image(`/otex${i}/${it.p}/${key}/00000000`).catch(() => null)));
+  let tris = 0;
+  ms.forEach((mm, i) => { tris += v.addPart([mm], imgs[i], false, false, !!imgs[i] && isTranslucent(imgs[i])); });
+  v.fit();
+  el.hidden = true;
+  return { tris, verts: ms.reduce((a, x) => a + x.pos.length / 3, 0) };
+}
+const isObj = it => it.cat === "Objetos" || it.kind === "obj";
 export async function openCompare(a, b) {
+  if (isObj(a) !== isObj(b)) { toast("Elegí dos prendas o dos objetos para comparar"); return; }
   CMP.forEach(v => v.dispose()); CMP = [];
   const cell = (it, i) => `<div class="cmp-cell"><div class="cmp-h"><b title="${esc(it.short)}">${esc(it.short)}</b><span class="muted">${esc(it.creator || "")}</span></div><canvas id="cmpC${i}" tabindex="0" aria-label="Vista 3D de ${esc(it.short)}"></canvas><div class="cmp-msg" id="cmpM${i}">Cargando…</div></div>`;
   openModal(`<div class="modal-h"><h2>Comparar en 3D</h2></div><div class="modal-b">
@@ -617,8 +647,12 @@ export async function openCompare(a, b) {
   vs[0].onDraw(st => vs[1].setCam(st)); vs[1].onDraw(st => vs[0].setCam(st));
   $$("[data-cview]").forEach(bt => bt.onclick = () => vs[0].view(+bt.dataset.cview));
   const f = n => n.toLocaleString("es");
-  const res = await Promise.all([a, b].map((it, i) => loadCasInto(vs[i], it, $("#cmpM" + i)).catch(e => { const m = $("#cmpM" + i); if (m) m.textContent = e.message; return null; })));
+  const load = isObj(a) ? loadObjInto : loadCasInto;
+  const res = await Promise.all([a, b].map((it, i) => load(vs[i], it, $("#cmpM" + i)).catch(e => { const m = $("#cmpM" + i); if (m) m.textContent = e.message; return null; })));
   res.forEach((r, i) => { const el = $("#cmpW" + i); if (el && r) el.textContent = `${f(r.tris)} triángulos · ${f(r.verts)} vértices`; });
+  // Misma cámara para los dos: la que deja ver entero al más grande.
+  const cams = vs.map(x => x.getCam());
+  vs[0].setCam(cams[0].dist >= cams[1].dist ? cams[0] : cams[1]);
   vs[1].setCam(vs[0].getCam());
 }
 

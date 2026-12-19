@@ -339,7 +339,7 @@ struct CatalogCache {
     items: Vec<GameItem>,
 }
 
-const CATALOG_VERSION: u32 = 2;
+const CATALOG_VERSION: u32 = 3;
 
 /// Nombre legible a partir del interno de EA: `cfAcc_EarringsEP01Hearts_GoldAqua` → `Earrings Hearts`.
 /// Se saltea el prefijo de edad y tipo, el código de pack y la variante de color.
@@ -474,6 +474,40 @@ fn install_signature(packages: &[PathBuf]) -> u64 {
     h.finish()
 }
 
+/// Idioma de la instalación: el de la tabla de textos del juego base (`Strings_ENG_US` → `ENG_US`).
+fn install_language(dir: &Path) -> Option<String> {
+    let mut langs: Vec<String> = std::fs::read_dir(dir.join("Data").join("Client"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter_map(|n| n.strip_prefix("Strings_").and_then(|x| x.strip_suffix(".package")).map(str::to_string))
+        .collect();
+    langs.sort();
+    langs.into_iter().next()
+}
+
+/// Busca en las tablas de textos del idioma del juego los nombres de estas claves.
+fn game_strings(dir: &Path, wanted: &std::collections::HashSet<u32>) -> HashMap<u32, String> {
+    let mut out = HashMap::new();
+    let Some(lang) = install_language(dir) else { return out };
+    let file = format!("Strings_{lang}.package");
+    let mut folders = vec![dir.join("Data").join("Client")];
+    folders.extend(pack_folders(dir));
+    for f in folders {
+        let Ok(mut pkg) = Package::open(f.join(&file)) else { continue };
+        let entries: Vec<IndexEntry> = pkg.entries().iter().filter(|e| e.key.type_id == dbpf::STBL_TYPE).cloned().collect();
+        for e in entries {
+            let Some(table) = pkg.read(&e).ok().and_then(|d| dbpf::parse_stbl(&d)) else { continue };
+            for (k, v) in table {
+                if wanted.contains(&k) && !v.trim().is_empty() {
+                    out.entry(k).or_insert(v);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// La ropa del juego que aparece en el CAS (las partes con miniatura), agrupada por malla.
 /// La primera vez tarda (lee cada parte); después sale de la caché en disco.
 pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, String> {
@@ -512,6 +546,8 @@ pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, Stri
     todo.sort_by_key(|(p, e)| (*p, e.offset));
     let mut groups: HashMap<Vec<ResourceKey>, usize> = HashMap::new();
     let mut items: Vec<GameItem> = Vec::new();
+    // Clave del nombre (STBL) de cada ítem, para buscar los textos del juego al final.
+    let mut keys: Vec<u32> = Vec::new();
     let mut cur: Option<(usize, Package)> = None;
     for (pi, e) in todo {
         if cur.as_ref().is_none_or(|c| c.0 != pi) {
@@ -537,6 +573,7 @@ pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, Stri
             }
             None => {
                 groups.insert(gk, items.len());
+                keys.push(part.title_key);
                 items.push(GameItem {
                     title: ea_title(&part.name),
                     name: part.name,
@@ -545,6 +582,16 @@ pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, Stri
                     pack: pack_of(pi),
                     swatches: vec![(inst, color)],
                 });
+            }
+        }
+    }
+    // El nombre que muestra el CAS, en el idioma de la instalación (si no está, queda el armado del interno).
+    if let Some(dir) = install_dir() {
+        let wanted: std::collections::HashSet<u32> = keys.iter().copied().filter(|k| *k != 0).collect();
+        let names = game_strings(&dir, &wanted);
+        for (it, k) in items.iter_mut().zip(&keys) {
+            if let Some(n) = names.get(k) {
+                it.title = n.trim().to_string();
             }
         }
     }
@@ -575,3 +622,4 @@ mod tests {
         assert_eq!(ea_title("ymHair_EP01Mohawk"), "Mohawk");
     }
 }
+

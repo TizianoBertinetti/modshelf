@@ -1,5 +1,5 @@
 /* ============================== Descubrir mods (CurseForge + Descargas) ============================== */
-import { $, $$, TAURI, S, CT, fmt, esc, htmlText, debounce, toast, thumbUrl } from "./state.js";
+import { $, $$, TAURI, S, CT, APAR, hooks, fmt, esc, htmlText, debounce, toast, thumbUrl } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 import { startInstallReal } from "./install.js";
 
@@ -36,6 +36,28 @@ export async function ctDownloads() {
   const fresh = CT.dl.filter(d => !d.installed && !ctHidden().has(d.path));
   const c = $("#cDl"); if (c) c.textContent = fresh.length || "";
   if (S.view === "catalog") ctDlPanel();
+  dlNotify(fresh);
+}
+
+/* Aviso de descargas nuevas: la primera vez solo recuerda lo que hay; después avisa lo nuevo. */
+const DL_SEEN = "modshelf-dl-vistos";
+function dlNotify(fresh) {
+  let seen;
+  try { seen = JSON.parse(localStorage.getItem(DL_SEEN) || "null"); } catch { seen = null; }
+  const first = !Array.isArray(seen);
+  const known = new Set(first ? [] : seen);
+  const nuevos = fresh.filter(d => !known.has(d.path));
+  fresh.forEach(d => known.add(d.path));
+  try { localStorage.setItem(DL_SEEN, JSON.stringify([...known].slice(-500))); } catch {}
+  if (first || !nuevos.length || !APAR.notifyDl || S.view === "catalog") return;
+  const msg = nuevos.length === 1 ? `Bajaste un mod nuevo: ${nuevos[0].name}` : `Bajaste ${nuevos.length} mods nuevos`;
+  toast(msg, { action: { label: "Ver e instalar", fn: () => hooks.go?.("catalog") } });
+}
+/** Revisa la carpeta Descargas cada tanto, aunque no estés en esa pantalla. */
+export function startDlWatch() {
+  if (!TAURI || CT.watch) return;
+  ctDownloads();
+  CT.watch = setInterval(() => { if (!document.hidden && S.view !== "catalog") ctDownloads(); }, 30000);
 }
 function ctPoll() {
   clearInterval(CT.poll);

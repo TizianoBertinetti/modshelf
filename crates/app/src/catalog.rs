@@ -334,7 +334,9 @@ fn archive_has_mods(path: &Path, ext: &str) -> bool {
 
 /// Mods bajados en los últimos `days` días a la carpeta Descargas (sin entrar en subcarpetas).
 pub fn recent_downloads(days: u64, installed: &dyn Fn(&str) -> bool) -> Vec<Download> {
-    let Some(dir) = dirs::download_dir() else { return Vec::new() };
+    // MODSHELF_DOWNLOADS permite probar con otra carpeta sin tocar la real.
+    let dir = std::env::var_os("MODSHELF_DOWNLOADS").map(std::path::PathBuf::from).or_else(dirs::download_dir);
+    let Some(dir) = dir else { return Vec::new() };
     let since = SystemTime::now() - Duration::from_secs(days * 86_400);
     let mut out = Vec::new();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {

@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dbpf::{copy_filtered, Package, ResourceKey};
+use dbpf::{copy_filtered, IndexEntry, Package, ResourceKey};
 
 use crate::index::index_with_resources;
 
@@ -179,6 +179,91 @@ pub fn remove_items(path: &Path, rel: &str, roots: &[ResourceKey], backup_root: 
         std::fs::metadata(path)?.len()
     };
     Ok(Removal { removed_items, removed_resources: gone.len(), kept_shared, size_before, size_after, backup })
+}
+
+/// Resultado de cambiar "permitir en Sims al azar".
+#[derive(Debug)]
+pub struct RandomChange {
+    /// Partes (CASP) que cambiaron.
+    pub changed: usize,
+    pub backup: PathBuf,
+}
+
+/// Permite (`allow`) o impide que el juego use estas prendas al crear Sims al azar
+/// (bits `AllowForRandom` y `AllowForLiveRandom` de cada CASP, en todos sus colores).
+/// El original queda completo en `backup`; el resto del archivo se copia tal cual.
+pub fn set_random(path: &Path, rel: &str, roots: &[ResourceKey], allow: bool, backup_root: &Path) -> EditResult<RandomChange> {
+    let (index, _) = index_with_resources(path)?;
+    let wanted: HashSet<ResourceKey> = roots.iter().copied().collect();
+    let mut casps: HashSet<ResourceKey> = HashSet::new();
+    for item in &index.items {
+        if item.swatches.iter().any(|s| wanted.contains(&s.casp)) {
+            casps.extend(item.swatches.iter().map(|s| s.casp));
+        }
+    }
+    if let Some(missing) = roots.iter().find(|k| !casps.contains(k)) {
+        return Err(EditError::ItemNotFound(*missing));
+    }
+    let bits = dbpf::PARM_ALLOW_RANDOM | dbpf::PARM_ALLOW_LIVE_RANDOM;
+
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".modshelf-tmp");
+    let tmp = PathBuf::from(tmp);
+    let write = || -> EditResult<(usize, usize)> {
+        let mut pkg = Package::open(path)?;
+        let entries: Vec<IndexEntry> =
+            pkg.entries().iter().filter(|e| e.compression != dbpf::Compression::Deleted).cloned().collect();
+        let mut w = dbpf::StreamWriter::create(&tmp)?;
+        let (mut changed, mut unreadable) = (0, 0);
+        for e in &entries {
+            if casps.contains(&e.key) {
+                let mut data = pkg.read(e)?;
+                // Solo si se entendió toda la estructura: si no, la posición podría no ser la correcta.
+                let off = dbpf::parse_casp(&data).ok().filter(|c| c.fully_parsed).and_then(|c| c.parm_flags_offset);
+                if off.is_none() {
+                    unreadable += 1;
+                }
+                if let Some(off) = off {
+                    let old = data[off];
+                    let new = if allow { old | bits } else { old & !bits };
+                    if new != old {
+                        data[off] = new;
+                        changed += 1;
+                        w.add(&dbpf::RawResource::compressed(e.key, &data))?;
+                        continue;
+                    }
+                }
+            }
+            w.copy_from(&mut pkg, e)?;
+        }
+        w.finish()?;
+        Ok((changed, unreadable))
+    };
+    let (changed, unreadable) = match write() {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    if changed == 0 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(EditError::Io(std::io::Error::other(if unreadable > 0 {
+            "no pudimos leer bien la estructura de esas prendas, así que no se cambió nada"
+        } else if allow {
+            "esas prendas ya se usan en Sims al azar"
+        } else {
+            "esas prendas ya no se usan en Sims al azar"
+        })));
+    }
+    let backup = backup_path(backup_root, rel);
+    move_file(path, &backup)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = move_file(&backup, path);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(RandomChange { changed, backup })
 }
 
 /// Deshace un cambio: devuelve la copia `backup` a `path`. Lo que haya en `path` ahora
@@ -718,6 +803,19 @@ mod tests {
         w.add(RawResource::uncompressed(ResourceKey::new(0x0333_406C, 0, 99), b"<tuning/>".to_vec()));
         w.write_to_path(path).unwrap();
         (a, b)
+    }
+
+    #[test]
+    fn set_random_never_touches_casp_it_cannot_fully_read() {
+        let d = dir("random_unreadable");
+        let file = d.join("Mods").join("Merged.package");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let (a, _) = sample(&file);
+        let before = std::fs::read(&file).unwrap();
+        let e = set_random(&file, "Merged.package", &[a], false, &d.join("backups")).unwrap_err();
+        assert!(e.to_string().contains("no se cambió nada"), "{e}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(!d.join("backups").exists());
     }
 
     #[test]

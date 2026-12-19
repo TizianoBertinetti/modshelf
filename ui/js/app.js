@@ -1,4 +1,6 @@
 /* ============================== Punto de entrada: cromo, navegación, teclado y arranque ============================== */
+import { resumeBisect } from "./mods.js";
+import { startDlWatch } from "./catalog.js";
 import {
   $, $$, TAURI, D, S, store, APAR, V,
   fmt, plural, fileCount, modsTotal, buildFromLibrary,
@@ -188,7 +190,7 @@ async function boot(rescan, quiet) {
     refreshChrome(); renderView(true);
     const sc = $("#scroll"); if (sc && s && s.scroll) { sc.scrollTop = s.scroll; drawVisible(); }
     if (!store.L.pending) loadTray();
-    if (!rescan) maybeWelcome();
+    if (!rescan) { maybeWelcome(); resumeBisect(); startDlWatch(); }
     if (bg && lib.reindexed) toast(`Mods revisado: ${plural(lib.reindexed, "archivo cambió", "archivos cambiaron")} desde la última vez`);
     if (rescan && !quiet) toast(`Listo: ${plural(lib.reindexed, "archivo leído", "archivos leídos")} de nuevo`);
   } catch (err) {

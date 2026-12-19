@@ -87,6 +87,38 @@ pub async fn remove_items(
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RandomDto {
+    pub rel: String,
+    pub changed: usize,
+    pub backup: String,
+}
+
+/// Permite o impide usar estas prendas en Sims al azar. `roots`: claves de sus CASP.
+#[tauri::command]
+pub async fn set_random(state: State<'_, AppState>, p: usize, roots: Vec<String>, allow: bool) -> AppResult<RandomDto> {
+    ensure_game_closed()?;
+    let keys: Vec<ResourceKey> = roots
+        .iter()
+        .map(|r| parse_key(r).ok_or_else(|| format!("Clave inválida: {r}").into()))
+        .collect::<AppResult<_>>()?;
+    if keys.is_empty() {
+        return Err("No elegiste ninguna prenda.".into());
+    }
+    let (path, rel) = {
+        let lib = lock(&state.library)?;
+        let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
+        let f = lib.packages.get(p).ok_or("Archivo desconocido")?;
+        (lib.root.join(&f.rel), f.rel.clone())
+    };
+    lock(&state.open)?.clear();
+    let backups = backup_root(&state)?;
+    let rel2 = rel.clone();
+    let r = blocking(move || Ok(s4core::edit::set_random(&path, &rel2, &keys, allow, &backups)?)).await?;
+    Ok(RandomDto { rel, changed: r.changed, backup: r.backup.display().to_string() })
+}
+
 #[derive(serde::Deserialize)]
 pub struct RemoveGroup {
     /// Archivo (posición en `packages`).

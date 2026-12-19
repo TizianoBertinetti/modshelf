@@ -37,7 +37,16 @@ pub struct CasPart {
     pub specular_key: Option<u8>,
     /// Orden de capa al componer texturas sobre la piel (más alto, más arriba).
     pub sort_layer: Option<i32>,
+    /// Clave del nombre en las tablas de textos (STBL) del juego.
+    pub title_key: u32,
+    /// `parmFlags` y su posición en los datos (para editarlos en el lugar).
+    pub parm_flags: u8,
+    pub parm_flags_offset: Option<usize>,
 }
+
+/// Bits de `parmFlags`.
+pub const PARM_ALLOW_RANDOM: u8 = 0x04;
+pub const PARM_ALLOW_LIVE_RANDOM: u8 = 0x40;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CasLod {
@@ -186,6 +195,9 @@ pub fn parse_casp(data: &[u8]) -> Result<CasPart, CaspError> {
         normal_key: None,
         specular_key: None,
         sort_layer: None,
+        title_key: 0,
+        parm_flags: 0,
+        parm_flags_offset: None,
     };
     if let Ok(()) = parse_body(&mut r, version, &mut part) {
         part.fully_parsed = r.pos == tgi_offset;
@@ -213,7 +225,8 @@ fn parse_body(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspErro
     r.skip(2)?; // secondarySortIndex
     r.skip(4)?; // propertyID
     r.skip(4)?; // auralMaterialHash
-    r.skip(1)?; // parmFlags
+    part.parm_flags_offset = Some(r.pos);
+    part.parm_flags = r.u8()?;
     if v >= 39 {
         r.skip(1)?; // parmFlags2
     }
@@ -231,7 +244,7 @@ fn parse_body(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspErro
     let flag_count = r.u32()? as usize;
     r.skip(flag_count * if v >= 37 { 6 } else { 4 })?;
     r.skip(4)?; // deprecatedPrice
-    r.skip(4)?; // partTitleKey
+    part.title_key = r.u32()?;
     r.skip(4)?; // partDescriptionKey
     if v >= 43 {
         r.skip(4)?; // createDescriptionKey

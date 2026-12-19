@@ -8,3 +8,4 @@ pub mod mods_state;
 pub mod organize;
 pub mod settings;
 pub mod tray;
+pub mod update;

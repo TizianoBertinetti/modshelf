@@ -249,8 +249,21 @@
 .modal[data-kind="cmp"] .modal-b{flex:1;display:flex;flex-direction:column;gap:10px;min-height:0}
 .vx-try{display:flex;flex-direction:column;gap:6px}
 .vx-try label{display:grid;grid-template-columns:5.5em 1fr;align-items:center;gap:6px;font-size:.9rem}
-.vx-try .select{min-width:0;width:100%}
+.vx-try .select,.vx-try .input{min-width:0;width:100%}
 .tool-ico.off{--m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='8' cy='8' r='5.5'/%3E%3Cpath d='M4.2 11.8l7.6-7.6'/%3E%3C/svg%3E")}
 .tool-ico.prof{--m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='8' cy='5.5' r='2.8'/%3E%3Cpath d='M2.5 14c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5'/%3E%3C/svg%3E")}
 .tool-ico.dup{--m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='2' y='5' width='8' height='9' rx='1.5'/%3E%3Crect x='6' y='2' width='8' height='9' rx='1.5'/%3E%3C/svg%3E")}
 .cmp-msg[hidden]{display:none}
+
+/* ---------- Asistente 50/50 ---------- */
+.tool-ico.ff{--m:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='7' cy='7' r='4.5'/%3E%3Cpath d='M10.5 10.5L14 14M7 2.5v9'/%3E%3C/svg%3E")}
+.ff-steps{display:flex;gap:5px;margin:2px 0 14px}
+.ff-steps i{flex:1;height:6px;border-radius:3px;background:var(--line)}
+.ff-steps i.on{background:var(--accent)}
+.ff-big{font-size:1.12rem;font-weight:600;margin:0 0 8px}
+.ff-box{border:1px solid var(--line);border-radius:var(--radius-md);padding:10px 12px;margin:10px 0;background:var(--panel-head)}
+.ff-ans{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.ff-ans .btn{padding-block:.9em;font-size:1rem;justify-content:center}
+
+.vx-poses{flex-wrap:wrap}
+.vx-poses button{flex:1 1 45%}

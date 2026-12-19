@@ -143,7 +143,7 @@ pub fn plan(lib: &Library, by_creator: bool, include_folders: bool) -> Plan {
 }
 
 /// Primer tramo del nombre (hasta `_`, `-` o espacio), en minúsculas: `TURBODRIVER_WW.package` → `turbodriver`.
-fn name_prefix(rel: &str) -> String {
+pub(crate) fn name_prefix(rel: &str) -> String {
     let file = rel.rsplit('\\').next().unwrap_or(rel);
     file.split(['_', '-', ' ', '.']).next().unwrap_or(file).to_ascii_lowercase()
 }

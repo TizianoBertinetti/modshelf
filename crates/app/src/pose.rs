@@ -106,8 +106,34 @@ fn turn(from: Vec3, to: Vec3, amount: f32) -> Quat {
     axis_angle(norm(axis), dot(from, to).clamp(-1.0, 1.0).acos() * amount)
 }
 
-/// Movimiento de cada hueso (por hash) para la pose natural.
-fn arm_pose(rig: &Rig) -> HashMap<u32, Xf> {
+/// Poses que el visor puede mostrar (todas parten de la pose de referencia, con brazos abiertos).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pose {
+    /// Brazos caídos al costado, como parado en el juego.
+    Relax,
+    /// Manos en la cintura.
+    Hips,
+    /// Un brazo arriba saludando, el otro relajado.
+    Wave,
+}
+
+impl Pose {
+    pub fn from_name(n: &str) -> Option<Pose> {
+        match n {
+            "relax" => Some(Pose::Relax),
+            "jarra" => Some(Pose::Hips),
+            "saludo" => Some(Pose::Wave),
+            _ => None,
+        }
+    }
+}
+
+fn conj(q: Quat) -> Quat {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// Movimiento de cada hueso (por hash) para la pose pedida.
+fn arm_pose(rig: &Rig, pose: Pose) -> HashMap<u32, Xf> {
     let world = rig.world();
     let mut out = HashMap::new();
     for side in ["L", "R"] {
@@ -117,17 +143,30 @@ fn arm_pose(rig: &Rig) -> HashMap<u32, Xf> {
         let (shoulder, elbow) = (world[ua].0, world[fa].0);
         let hand = rig.find(&format!("b__{side}_Hand__")).map(|h| world[h].0).unwrap_or(elbow);
         let arm = norm(sub(elbow, shoulder));
-        // El brazo cae casi derecho, un poco separado del cuerpo.
-        let down = norm([arm[0] * 0.2, -1.0, arm[2] * 0.2]);
-        let q_shoulder = turn(arm, down, 1.0);
-        // El antebrazo se dobla apenas hacia adelante.
         let fore = norm(sub(hand, elbow));
-        let bent = norm([fore[0], fore[1], fore[2] + 0.35 * (fore[0].abs() + fore[1].abs())]);
-        let q_elbow = turn(fore, bent, 1.0);
+        // Hacia afuera del cuerpo en este lado (+1 o -1 en x).
+        let sx = if arm[0] >= 0.0 { 1.0 } else { -1.0 };
+        let relax_up = norm([arm[0] * 0.2, -1.0, arm[2] * 0.2]);
+        // Dirección final del brazo y del antebrazo (en el mundo); `None` = doblado suave hacia adelante.
+        let (up_dir, fore_dir): (Vec3, Option<Vec3>) = match (pose, side) {
+            (Pose::Hips, _) => (norm([sx * 0.62, -0.72, -0.32]), Some(norm([-sx * 0.55, -0.5, 0.12]))),
+            (Pose::Wave, "R") => (norm([sx * 0.85, 0.42, 0.12]), Some(norm([sx * 0.12, 1.0, 0.18]))),
+            _ => (relax_up, None),
+        };
+        let q_shoulder = turn(arm, up_dir, 1.0);
+        let q_elbow = match fore_dir {
+            // El antebrazo, ya girado con el hombro, tiene que terminar mirando a `f`:
+            // se calcula el giro en la pose de referencia deshaciendo el del hombro.
+            Some(f) => turn(fore, qrot(conj(q_shoulder), f), 1.0),
+            None => {
+                let bent = norm([fore[0], fore[1], fore[2] + 0.35 * (fore[0].abs() + fore[1].abs())]);
+                turn(fore, bent, 1.0)
+            }
+        };
 
         let s = Xf::around(q_shoulder, shoulder);
         let e = s.then(Xf::around(q_elbow, elbow));
-        let half = Xf::around(turn(arm, down, 0.5), shoulder);
+        let half = Xf::around(turn(arm, up_dir, 0.5), shoulder);
         let forearm: Vec<usize> = rig.subtree(fa);
         for b in rig.subtree(ua) {
             let name = &rig.bones[b].name;
@@ -145,8 +184,8 @@ fn arm_pose(rig: &Rig) -> HashMap<u32, Xf> {
 }
 
 /// Baja los brazos de las mallas que traen huesos (las que no, quedan como están).
-pub fn natural_pose(meshes: &mut [Mesh], rig: &Rig) {
-    let pose = arm_pose(rig);
+pub fn natural_pose(meshes: &mut [Mesh], rig: &Rig, pose: Pose) {
+    let pose = arm_pose(rig, pose);
     for m in meshes.iter_mut() {
         if m.bones.len() != m.positions.len() || m.bone_hashes.is_empty() {
             continue;
@@ -330,7 +369,7 @@ fn apply_maps(meshes: &mut [Mesh], maps: &[(Arc<DeformerMap>, f32)]) {
 
 /// Forma del Sim (mapas de deformación y huesos de los sliders de cara y cuerpo) y, si
 /// `lower_arms`, la pose natural.
-pub fn shape_and_pose(meshes: &mut [Mesh], rig: &Rig, shape: &Shape, lower_arms: bool) {
+pub fn shape_and_pose(meshes: &mut [Mesh], rig: &Rig, shape: &Shape, pose: Option<Pose>) {
     apply_maps(meshes, &shape.maps);
     let locals = locals(&shape.bones);
     if !locals.is_empty() {
@@ -365,8 +404,8 @@ pub fn shape_and_pose(meshes: &mut [Mesh], rig: &Rig, shape: &Shape, lower_arms:
             }
         }
     }
-    if lower_arms {
-        natural_pose(meshes, &shaped_rig(rig, &locals));
+    if let Some(p) = pose {
+        natural_pose(meshes, &shaped_rig(rig, &locals), p);
     }
 }
 
@@ -399,7 +438,7 @@ mod tests {
         // Nariz: se corre 0,2 hacia adelante y se agranda al doble, con el slider a la mitad.
         let d = BoneDelta { bone: 20, offset: [0.0, 0.0, 0.2], scale: [2.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
         let mut ms = vec![mesh(&[[0.0, 1.1, 0.0]], 1, vec![10, 20]), mesh(&[[0.0, 0.5, 0.0]], 0, vec![10, 20])];
-        shape_and_pose(&mut ms, &rig, &Shape { bones: vec![(d, 0.5)], maps: vec![] }, false);
+        shape_and_pose(&mut ms, &rig, &Shape { bones: vec![(d, 0.5)], maps: vec![] }, None);
         let p = ms[0].positions[0];
         assert!((p[2] - 0.1).abs() < 1e-5, "{p:?}");
         assert!((p[1] - 1.15).abs() < 1e-5, "{p:?}");
@@ -416,9 +455,23 @@ mod tests {
             ],
         };
         let mut ms = vec![mesh(&[[0.7, 1.0, 0.0]], 2, vec![10, 20, 30])];
-        shape_and_pose(&mut ms, &rig, &Shape::default(), true);
+        shape_and_pose(&mut ms, &rig, &Shape::default(), Some(Pose::Relax));
         let p = ms[0].positions[0];
         assert!(p[1] < 1.0 && p[0] < 0.7, "{p:?}");
+    }
+    #[test]
+    fn waving_raises_the_hand_above_the_shoulder() {
+        let rig = Rig {
+            bones: vec![
+                bone("root", [0.0, 0.0, 0.0], None, 10),
+                bone("b__R_UpperArm__", [-0.2, 1.4, 0.0], Some(0), 20),
+                bone("b__R_Forearm__", [-0.3, -0.2, 0.0], Some(1), 30),
+            ],
+        };
+        let mut ms = vec![mesh(&[[-0.7, 1.0, 0.0]], 2, vec![10, 20, 30])];
+        shape_and_pose(&mut ms, &rig, &Shape::default(), Some(Pose::Wave));
+        let p = ms[0].positions[0];
+        assert!(p[1] > 1.4, "la mano tiene que quedar arriba del hombro: {p:?}");
     }
 }
 
