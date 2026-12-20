@@ -49,9 +49,8 @@ pub async fn prepare_install(
         return Err("No hay archivos.".into());
     }
     let inputs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let staging = dirs::cache_dir()
+    let staging = crate::state::app_dir()
         .ok_or("Sin carpeta de caché")?
-        .join("Modshelf")
         .join("preparado");
     let _ = std::fs::remove_dir_all(&staging);
     let st = staging.clone();
@@ -296,7 +295,7 @@ pub fn discard_install(state: State<'_, AppState>) {
     if let Ok(mut staged) = lock(&state.staged) {
         staged.clear();
     }
-    if let Some(d) = dirs::cache_dir() {
-        let _ = std::fs::remove_dir_all(d.join("Modshelf").join("preparado"));
+    if let Some(d) = crate::state::app_dir() {
+        let _ = std::fs::remove_dir_all(d.join("preparado"));
     }
 }

@@ -168,16 +168,40 @@ pub fn folder_tag(mods: &Path) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// Carpeta de Modshelf en el disco del sistema (`%LOCALAPPDATA%\Modshelf`).
+/// Carpeta de datos de Modshelf (ajustes, perfiles y cachés): `%LOCALAPPDATA%\ar.modshelf.desktop\datos`.
+/// Va separada de la carpeta donde se instala el programa (`%LOCALAPPDATA%\Modshelf`), y la opción
+/// «Eliminar los datos de aplicación» del desinstalador la borra junto con la de WebView.
 pub fn app_dir() -> Option<PathBuf> {
-    let base = dirs::cache_dir()?;
-    let dir = base.join("Modshelf");
-    // La app se llamaba «Sim Vault»: la caché de antes se mueve una vez, así no hay que volver a leer todo
-    let old = base.join(["Sim", "Vault"].concat());
-    if !dir.exists() && old.is_dir() {
-        let _ = std::fs::rename(&old, &dir);
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let local = dirs::data_local_dir()?;
+        let dir = local.join("ar.modshelf.desktop").join("datos");
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).ok()?;
+            // Antes los datos iban en %LOCALAPPDATA%\Modshelf (y antes en «Sim Vault»): se mueven una
+            // vez, así no hay que volver a leer la carpeta Mods entera.
+            for old in [local.join("Modshelf"), local.join(["Sim", "Vault"].concat())] {
+                move_old_data(&old, &dir);
+            }
+        }
+        Some(dir)
+    })
+    .clone()
+}
+
+/// Mueve los datos de una carpeta vieja a la nueva, dejando el programa instalado donde está.
+fn move_old_data(old: &Path, new: &Path) {
+    let Ok(entries) = std::fs::read_dir(old) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let lower = name.to_string_lossy().to_lowercase();
+        if lower == "modshelf.exe" || lower == "uninstall.exe" {
+            continue;
+        }
+        let _ = std::fs::rename(e.path(), new.join(&name));
     }
-    Some(dir)
+    // Solo se va si quedó vacía (sin programa instalado adentro).
+    let _ = std::fs::remove_dir(old);
 }
 
 /// Una caché por carpeta Mods, así una carpeta de prueba no pisa la real.
@@ -542,6 +566,27 @@ fn run_details(app: tauri::AppHandle, root: PathBuf, job: Arc<DetailsJob>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn move_old_data_keeps_the_program() {
+        let base = std::env::temp_dir().join(format!("modshelf-mover-{}", std::process::id()));
+        let (old, new) = (base.join("viejo"), base.join("nuevo"));
+        std::fs::create_dir_all(old.join("preparado")).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        for f in ["ajustes.json", "indice-1.bin", "modshelf.exe", "uninstall.exe"] {
+            std::fs::write(old.join(f), f).unwrap();
+        }
+        super::move_old_data(&old, &new);
+        assert!(new.join("ajustes.json").is_file() && new.join("indice-1.bin").is_file() && new.join("preparado").is_dir());
+        assert!(old.join("modshelf.exe").is_file() && old.join("uninstall.exe").is_file());
+        assert!(!new.join("modshelf.exe").exists());
+        // Sin programa adentro, la carpeta vieja desaparece.
+        std::fs::remove_file(old.join("modshelf.exe")).unwrap();
+        std::fs::remove_file(old.join("uninstall.exe")).unwrap();
+        super::move_old_data(&old, &new);
+        assert!(!old.exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn plain_path_handles_local_and_network() {
         assert_eq!(super::plain_path(r"\\?\C:\Juegos\Mods"), r"C:\Juegos\Mods");

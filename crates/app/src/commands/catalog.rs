@@ -45,9 +45,8 @@ pub async fn cf_description(mod_id: u64) -> AppResult<String> {
 #[tauri::command]
 pub async fn cf_download(mod_id: u64, file_id: u64) -> AppResult<String> {
     let key = cf_key()?;
-    let dir = dirs::cache_dir()
+    let dir = crate::state::app_dir()
         .ok_or("Sin carpeta de caché")?
-        .join("Modshelf")
         .join("descargas");
     blocking(move || Ok(catalog::download(&key, mod_id, file_id, &dir)?))
         .await
