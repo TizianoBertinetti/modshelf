@@ -153,6 +153,45 @@ const EN = {
   "Cerrar": "Close", "Cancelar": "Cancel", "Siguiente": "Next", "Ver": "View",
   // Colores de acento
   "Terracota": "Terracotta", "Rosa sakura": "Sakura pink", "Verde tokiwa": "Tokiwa green", "Violeta fuji": "Fuji violet", "Índigo": "Indigo", "Ámbar yamabuki": "Yamabuki amber", "Turquesa": "Turquoise",
+  // Frases sueltas que se arman con datos
+  "Claves de ejemplo": "Sample keys", "Ver más": "Show more", "En tu juego": "In your game", "Borra": "Clears", "Femenino": "Female", "Masculino": "Male", "Juego base": "Base game",
+  "disco mecánico": "hard disk drive", "disco sólido": "solid-state drive", "Arriba": "Top", "Abajo": "Bottom", "Entero": "Full outfit", "Un solo color": "Single color",
+  "Familia": "Household", "Terreno": "Lot", "Habitación": "Room", "Otro": "Other", "Sin nombre": "Unnamed", "Cargando…": "Loading…",
+  "Color # de #": "Color # of #", "Color #": "Color #",
+  "# Sim, # ítems de CC": "# Sim, # CC items", "# Sims, # ítems de CC": "# Sims, # CC items", "# Sim, # ítem de CC": "# Sim, # CC item", "# Sims, # ítem de CC": "# Sims, # CC item",
+  "# Sim, sin CC de Mods": "# Sim, no CC from Mods", "# Sims, sin CC de Mods": "# Sims, no CC from Mods",
+  "# entradas, # con CC. # de tus # ítems aparecen en alguna.": "# entries, # with CC. # of your # items appear in at least one.",
+  "# entrada, # con CC. # de tus # ítems aparecen en alguna.": "# entry, # with CC. # of your # items appear in at least one.",
+  "(# KB) para que el juego rehaga las miniaturas después de cambiar mods.": "(# KB) so the game rebuilds its thumbnails after you change mods.",
+  "(# MB) para que el juego rehaga las miniaturas después de cambiar mods.": "(# MB) so the game rebuilds its thumbnails after you change mods.",
+  "Terracota (Cálido, el de siempre)": "Terracotta (Warm, the classic)", "Índigo (Índigo clásico)": "Indigo (Classic indigo)", "Verde tokiwa (Pino perenne)": "Tokiwa green (Evergreen pine)",
+  "Ámbar yamabuki (Ocre cálido)": "Yamabuki amber (Warm ochre)", "Violeta fuji (Glicina)": "Fuji violet (Wisteria)", "Rosa sakura (Cerezo sobrio)": "Sakura pink (Muted cherry)",
+  "Cálido, el de siempre": "Warm, the classic", "Índigo clásico": "Classic indigo", "Pino perenne": "Evergreen pine", "Ocre cálido": "Warm ochre", "Glicina": "Wisteria", "Cerezo sobrio": "Muted cherry",
+  "Esta prenda no trae esa textura": "This item doesn't include that texture", "Las prendas del juego no hace falta instalarlas": "Game items don't need to be installed",
+  "CC de tu carpeta Mods que usa (#)": "CC from your Mods folder it uses (#)", "Parte de CAS (una por swatch)": "CAS part (one per swatch)",
+  "Comparando el contenido de los archivos del mismo tamaño…": "Comparing the contents of files with the same size…", "Copiar las miniaturas a C:": "Copy thumbnails to C:",
+  "Cuando bajes un mod (.zip, .rar, .#z o .package), aparece acá solo.": "When you download a mod (.zip, .rar, .#z or .package), it shows up here on its own.",
+  "Elegí los .package que querés juntar. Los .ts#script no se pueden combinar y no aparecen.": "Pick the .package files you want to merge. .ts#script files can't be merged and aren't listed.",
+  "Esta parte no tiene malla propia (por ejemplo, maquillaje o detalles de piel).": "This part has no mesh of its own (for example, makeup or skin details).",
+  "Los demás se guardan en las copias de seguridad.": "The rest are kept in the backups.",
+  "Modshelf busca tu carpeta Mods en Documentos\\Electronic Arts. Si tu juego la tiene en otro lado, tocá «Elegir otra carpeta…» y elegí la carpeta que se llama Mods.": "Modshelf looks for your Mods folder in Documents\\Electronic Arts. If your game keeps it somewhere else, click «Choose another folder…» and pick the folder named Mods.",
+  "Revisando qué malla usa cada prenda y si está en tu carpeta Mods o en el juego. Puede tardar un par de minutos…": "Checking which mesh each item uses and whether it's in your Mods folder or in the game. It may take a couple of minutes…",
+  "Soltá .zip, .rar, .#z, .package, .ts#script o carpetas en cualquier parte de la ventana": "Drop .zip, .rar, .#z, .package, .ts#script files or folders anywhere in the window",
+  "Soltá un .zip o un .package en cualquier parte de la ventana, o elegilo desde acá.": "Drop a .zip or .package anywhere in the window, or choose it here.",
+  "El mismo CC está en más de un archivo. El juego carga una sola copia y la otra solo ocupa lugar; si las versiones son distintas, no sabés cuál vas a ver.": "The same CC is in more than one file. The game loads only one copy and the other just takes up space; if the versions differ, you can't know which one you'll see.",
+  "Estos archivos definen los mismos recursos. Suele pasar con dos versiones de un mismo mod o con packs que incluyen lo mismo.": "These files define the same resources. It usually happens with two versions of the same mod or with packs that include the same things.",
+  "Al conservar uno, los demás archivos pierden estas claves y las mallas y texturas que solo usaban esos ítems.": "When you keep one, the other files lose these keys and the meshes and textures only those items used.",
+  "Al conservar uno, los demás archivos pierden estas claves.": "When you keep one, the other files lose these keys.",
+  "Los originales quedan en": "The originals stay in", "y podés deshacerlo con Ctrl+Z.": "and you can undo it with Ctrl+Z.",
+  "# archivo ya está en su carpeta": "# file is already in its folder", "# archivos ya están en su carpeta": "# files are already in their folder",
+  "# archivo queda junto a su mod de juego (script), para que siga funcionando": "# file stays next to its game mod (script) so it keeps working",
+  "# archivos quedan junto a su mod de juego (script), para que siga funcionando": "# files stay next to their game mod (script) so they keep working",
+  "# archivo todavía se está leyendo: volvé a abrir esta ventana en un rato": "# file is still being read: reopen this window in a while",
+  "# archivos todavía se están leyendo: volvé a abrir esta ventana en un rato": "# files are still being read: reopen this window in a while",
+  "# archivo ya está en tus carpetas y no se tocan": "# file is already in your folders and won't be touched", "# archivos ya están en tus carpetas y no se tocan": "# files are already in your folders and won't be touched",
+  "# archivo dañado queda donde está": "# damaged file stays where it is", "# archivos dañados quedan donde están": "# damaged files stay where they are",
+  "# parte translúcida": "# translucent part", "# partes translúcidas": "# translucent parts", "# sin textura": "# without texture",
+  "# archivo supera # MB": "# file over # MB", "# archivo muy grande": "# very large file",
   "Conflicto": "Conflict", "# de #": "# of #", "Unisex": "Unisex", "Niño pequeño": "Toddler", "Bebé": "Baby",
   "Rojo": "Red", "Azul": "Blue", "Gris": "Gray", "Gris oscuro": "Dark gray",
   // Frases con partes en negrita (se traducen enteras)
@@ -170,17 +209,74 @@ const norm = t => t.replace(/\s+/g, " ").trim();
 const NUM = /\d[\d.,]*/g;
 const ATTRS = ["title", "placeholder", "aria-label"];
 
-/** Traduce un texto: exacto o con los números como comodín. Devuelve null si no hay traducción. */
+/* Nombres de tipos de recurso (los mismos que TYPE_NAMES en state.js). */
+const TYPES = {
+  "partes de CAS": "CAS parts", "objetos": "objects", "catálogo de objetos": "object catalog entries", "animaciones": "animations",
+  "cabeceras de animación": "animation headers", "sonidos": "sounds", "textos": "texts", "datos de tuning": "tuning data", "tuning": "tuning",
+};
+const AGE = "Bebé|Niño pequeño|Niño|Adolescente|Joven adulto|Adulto|Anciano";
+const N = "(\\d[\\d.,]*)";
+const andList = x => x.replace(/ y /g, " and ");
+/* Frases que llevan datos del usuario (nombres de archivo, Sims, creadores): se traduce lo fijo
+ * y el dato queda como está. */
+const RULES = [
+  [new RegExp(`^${N} recursos? en común \\((.+)\\)$`), (n, x) => `${n} shared resource${n === "1" ? "" : "s"} (${TYPES[x] || x})`],
+  [new RegExp(`^${N} recursos (.+) en común$`), (n, x) => `${n} ${x} resources in common`],
+  [new RegExp(`^${N} (.+) en común$`), (n, x) => TYPES[x] ? `${n} ${TYPES[x]} in common` : null],
+  [new RegExp(`^(.+) y ${N} más$`), (x, n) => `${andList(x)} and ${n} more`],
+  [/^Lo usan? (.+) de tu Tray: (.+)\.$/, (x, names) => { const o = tr(x); return o ? `Used by ${o} in your Tray: ${andList(names)}.` : null; }],
+  [new RegExp(`^${N} entradas?$`), n => `${n} entr${n === "1" ? "y" : "ies"}`],
+  [/^El más grande es (.+)\.$/, x => `The largest is ${x}.`],
+  [/^(Familia|Terreno|Habitación|Otro)(?: de (.+))?, guardada el (.+)$/, (k, who, d) => `${EN[k]}${who ? ` by ${who}` : ""}, saved on ${d}`],
+  [/^Vista 3D de (.*?)(\. Flechas para girar\.)?$/, (x, arrows) => `3D view of ${x}${arrows ? ". Arrow keys to rotate." : ""}`],
+  [/^(.+): buscar una prenda para combinar$/, x => `${EN[x] || x}: find an item to combine`],
+  [/^Parte de (abajo|arriba): (.*)$/, (w, x) => `${w === "abajo" ? "Bottom" : "Top"}: ${x}`],
+  [new RegExp(`^(${AGE}) a (${AGE})$`), (a, b) => `${EN[a]} to ${EN[b]}`],
+  [new RegExp(`^${N} archivos? elegidos?, (.+)$`), (n, x) => `${n} file${n === "1" ? "" : "s"} selected, ${x}`],
+  [new RegExp(`^${N} ítems? elegidos?$`), n => `${n} item${n === "1" ? "" : "s"} selected`],
+  [new RegExp(`^${N} (.+)$`), (n, x) => TYPES[x] ? `${n} ${TYPES[x]}` : null],
+];
+
+function one(t) {
+  if (EN[t]) return EN[t];
+  const nums = t.match(NUM);
+  if (nums) {
+    const pat = EN[t.replace(NUM, "#")];
+    if (pat) { let i = 0; return pat.replace(/#/g, () => nums[i++] ?? "#"); }
+  }
+  for (const [rx, fn] of RULES) {
+    const m = t.match(rx);
+    if (m) { const out = fn(...m.slice(1)); if (out) return out; }
+  }
+  return null;
+}
+/* Textos compuestos: «Pelo · Femenino · Juego base» o varias oraciones seguidas. Se traduce cada
+ * parte; si ninguna cambia, se deja el texto como está. */
+function parts(t, sep, sentences) {
+  const ps = t.split(sep);
+  if (ps.length < 2) return null;
+  const glue = sentences ? " " : sep;
+  const out = [];
+  let changed = false;
+  // Se busca el tramo más largo que tenga traducción (una oración puede tener puntos adentro).
+  for (let i = 0; i < ps.length;) {
+    let hit = null, j = ps.length;
+    for (; j > i && !hit; j--) {
+      const cand = ps.slice(i, j).join(glue);
+      hit = one(cand);
+      if (!hit && sentences && cand.endsWith(".")) { const o = one(cand.slice(0, -1)); if (o) hit = o + "."; }
+    }
+    if (hit) { out.push(hit); changed = true; i = j + 1; } else { out.push(ps[i]); i++; }
+  }
+  return changed ? out.join(glue) : null;
+}
+
+/** Traduce un texto: exacto, con los números como comodín, por patrón o por partes. Devuelve null si no hay traducción. */
 export function tr(text) {
   const t = norm(text);
   if (!t) return null;
-  if (EN[t]) return EN[t];
-  const nums = t.match(NUM);
-  if (!nums) return null;
-  const pat = EN[t.replace(NUM, "#")];
-  if (!pat) return null;
-  let i = 0;
-  return pat.replace(/#/g, () => nums[i++] ?? "#");
+  return one(t) || parts(t, " · ") || parts(t, /(?<=\.) /, true)
+    || (t.split(", ").every(p => /^\d[\d.,]* \S/.test(p)) ? parts(t, ", ") : null);
 }
 
 function fixText(n) {
@@ -205,8 +301,9 @@ function fixAttrs(el) {
 const INLINE = new Set(["B", "STRONG", "EM", "I", "SPAN", "SMALL", "KBD"]);
 function fixRich(el) {
   if (!el.children.length || el.closest("script,style,.mono,code,[data-no-tr]")) return false;
-  for (const c of el.children) if (!INLINE.has(c.tagName) || c.children.length) return false;
-  const out = tr(el.textContent);
+  for (const c of el.children) if (!INLINE.has(c.tagName) || c.children.length || c.matches(".mono,code,[data-no-tr]")) return false;
+  // Solo frases completas del diccionario: una traducción parcial borraría el formato del resto.
+  const out = one(norm(el.textContent));
   if (!out) return false;
   const bold = [...el.children].some(c => c.tagName === "B" || c.tagName === "STRONG");
   el.innerHTML = out.split(/(\d[\d.,]*)/).map((part, i) => {
