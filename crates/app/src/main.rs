@@ -158,6 +158,8 @@ fn main() {
             commands::mods_state::bisect_start,
             commands::mods_state::bisect_answer,
             commands::mods_state::bisect_stop,
+            commands::meshes::missing_meshes,
+            commands::meshes::mesh_weights,
             commands::update::check_update,
             commands::update::install_update,
         ])

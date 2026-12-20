@@ -4,7 +4,7 @@ import {
   fmt, esc, plural, fileCount, modsTotal, applyAppearance, saveAppearance,
   toast, undo, reveal, applyGuards, hooks, pushUndo, blocked, changed,
 } from "./state.js";
-import { openDisabled, openProfiles, openDuplicates, openBisect } from "./mods.js";
+import { openDisabled, openProfiles, openDuplicates, openBisect, openNoMesh } from "./mods.js";
 import { appearanceHTML, wireSettingsAppearance, settingsThumbsHTML, wireSettingsThumbs, SET, clearCache, openModal, closeModal } from "./modals.js";
 
 const START_VIEWS = [["home", "Inicio"], ["explorer", "Biblioteca"], ["conflicts", "Revisar"], ["tray", "Sims y lotes"], ["catalog", "Descargas"]];
@@ -53,6 +53,8 @@ export function renderToolsPage() {
       desc: `${D.conflicts.length ? `Hay <b>${D.conflicts.length.toLocaleString("es")}</b> grupos para revisar. ` : "No hay nada repetido. "}Quedarte con una sola copia libera espacio y evita sorpresas en el juego.` })}
     ${toolCard({ id: "tFF", icon: "ff", title: "Buscar el mod que causa un problema", write: true, btn: "Empezar a buscar…",
       desc: "¿El juego se traba, se cierra o algo se ve mal? Te guiamos desactivando la mitad de los mods por vez hasta encontrar al culpable." })}
+    ${toolCard({ id: "tNoMesh", icon: "nomesh", title: "Prendas que no se ven", btn: "Buscar…",
+      desc: "Encuentra recolores a los que les falta la prenda original (o un pack que no tenés) y por eso salen invisibles en el juego." })}
     ${toolCard({ id: "tOff", icon: "off", title: "Mods desactivados", btn: "Ver desactivados…",
       desc: "Lo que desactivaste no se borra: el juego no lo carga hasta que lo vuelvas a activar desde acá." })}
     ${toolCard({ id: "tProf", icon: "prof", title: "Perfiles", btn: "Perfiles…",
@@ -71,6 +73,7 @@ export function renderToolsPage() {
   $("#tProf").onclick = openProfiles;
   $("#tFF").onclick = openBisect;
   $("#tDup").onclick = openDuplicates;
+  $("#tNoMesh").onclick = openNoMesh;
   $("#tReview").onclick = () => hooks.go?.("conflicts");
   $("#tCache").onclick = clearCache;
   $("#tRescan").onclick = () => hooks.boot?.(true);
@@ -118,9 +121,11 @@ function settingsHTML(sys) {
      <div class="mcards" role="radiogroup" aria-label="Modo de uso">
       ${modeCard("simple", "Simple", "Lo importante, en palabras simples. Ideal para empezar o si no te interesa lo técnico.")}
       ${modeCard("advanced", "Avanzado", "Nombres de archivo, claves, recursos y todas las herramientas. Para creadores y modders.")}</div>
+     <div class="set-row"><label class="set-lbl" for="stLang">Idioma</label><div><select class="select" id="stLang" data-no-tr><option value="es" ${APAR.lang !== "en" ? "selected" : ""}>Español</option><option value="en" ${APAR.lang === "en" ? "selected" : ""}>English</option></select></div></div>
      <div class="set-row"><label class="set-lbl" for="stStart">Pantalla al abrir</label><div><select class="select" id="stStart">${START_VIEWS.map(([v, n]) => `<option value="${v}" ${APAR.startView === v ? "selected" : ""}>${n}</option>`).join("")}</select></div></div>
      <div class="set-row"><label class="set-lbl" for="stLib">La Biblioteca empieza</label><div><select class="select" id="stLib"><option value="type" ${APAR.libBy !== "folder" ? "selected" : ""}>Por tipo (como en el juego)</option><option value="folder" ${APAR.libBy === "folder" ? "selected" : ""}>Por carpeta</option></select></div></div>
      <div class="set-row"><span class="set-lbl">Descargas nuevas</span><div><label class="org-opt"><input type="checkbox" id="stNotifyDl" ${APAR.notifyDl !== false ? "checked" : ""}> Avisarme cuando baje un mod nuevo a mi carpeta Descargas</label></div></div>
+     <div class="set-row"><span class="set-lbl">Miniaturas</span><div><label class="org-opt"><input type="checkbox" id="stPreThumbs" ${APAR.preThumbs !== false ? "checked" : ""}> Preparar en segundo plano las miniaturas de lo que no trae foto</label><p class="set-hint">Se dibujan desde el modelo 3D cuando la app está quieta, así al navegar ya están listas.</p></div></div>
    </div></section>
 
    <section class="panel set-sec" id="s-carp" aria-label="Carpetas"><div class="panel-h">Carpetas</div><div class="set-body">
@@ -175,6 +180,9 @@ function wireSettings() {
   wireSettingsThumbs();
   $$("[data-uimode]", root).forEach(b => b.onclick = () => setUIMode(b.dataset.uimode));
   $("#stNotifyDl").onchange = e => { APAR.notifyDl = e.target.checked; saveAppearance(); };
+  $("#stPreThumbs").onchange = e => { APAR.preThumbs = e.target.checked; saveAppearance(); };
+  // Cambiar de idioma recarga la interfaz (los textos se traducen al dibujarse).
+  $("#stLang").onchange = e => { APAR.lang = e.target.value; saveAppearance(); location.reload(); };
   $("#stStart").onchange = e => { APAR.startView = e.target.value; saveAppearance(); toast("Listo: Modshelf va a abrir en " + START_VIEWS.find(x => x[0] === e.target.value)[1]); };
   $("#stLib").onchange = e => { APAR.libBy = e.target.value; saveAppearance(); };
   $("#stOpenMods").onclick = () => reveal(".");

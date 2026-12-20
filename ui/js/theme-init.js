@@ -21,7 +21,10 @@
     reduceMotion:!!cfg.reduceMotion,
     ui:cfg.ui==="advanced"?"advanced":"simple",
     libBy:cfg.libBy==="folder"?"folder":"type",
-    startView:["home","explorer","conflicts","tray","catalog"].indexOf(cfg.startView)>=0?cfg.startView:"home"
+    startView:["home","explorer","conflicts","tray","catalog"].indexOf(cfg.startView)>=0?cfg.startView:"home",
+    notifyDl:cfg.notifyDl!==false,
+    preThumbs:cfg.preThumbs!==false,
+    lang:cfg.lang==="en"?"en":"es"
   };
   var resolved=a.theme==="system"?(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):a.theme;
   var d=document.documentElement;
@@ -31,6 +34,7 @@
   d.dataset.titleFont=a.titleFont;
   d.dataset.reduceMotion=a.reduceMotion?"1":"0";
   d.dataset.ui=a.ui;
+  d.lang=a.lang;
   d.style.setProperty("--text-scale",String(a.textScale/100));
   window.__APAR_INIT=a;
 })();

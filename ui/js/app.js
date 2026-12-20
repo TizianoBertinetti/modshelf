@@ -1,5 +1,6 @@
 /* ============================== Punto de entrada: cromo, navegación, teclado y arranque ============================== */
 import { startAutoThumbs } from "./autothumb.js";
+import { startI18n } from "./i18n.js";
 import { resumeBisect } from "./mods.js";
 import { startDlWatch } from "./catalog.js";
 import {
@@ -209,6 +210,7 @@ async function pollGame() {
 wireSystemThemeListener();
 wireThumbFallback();
 startAutoThumbs();
+startI18n();
 wireModalBackdrop();
 wirePalette();
 wireThumbEvents();

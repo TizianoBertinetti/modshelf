@@ -83,7 +83,10 @@ fn all_game_packages(dir: &Path) -> Vec<PathBuf> {
         })
         .collect();
     packs.sort();
+    // Las actualizaciones de cada pack (mallas y partes nuevas o corregidas) van en Delta\<pack>.
+    let deltas: Vec<PathBuf> = packs.iter().filter_map(|p| p.file_name().map(|n| dir.join("Delta").join(n))).filter(|p| p.is_dir()).collect();
     folders.extend(packs);
+    folders.extend(deltas);
     let mut full = Vec::new();
     let mut delta = Vec::new();
     for f in folders {
@@ -150,6 +153,11 @@ pub fn game_index() -> Result<Arc<GameIndex>, String> {
 impl GameIndex {
     pub fn has_part(&self, inst: u64) -> bool {
         self.casp.contains_key(&inst)
+    }
+
+    /// Si el juego trae esa malla o textura (clave exacta).
+    pub fn has_asset(&self, key: &ResourceKey) -> bool {
+        self.assets.binary_search_by(|a| a.0.cmp(key)).is_ok()
     }
 }
 
@@ -339,7 +347,7 @@ struct CatalogCache {
     items: Vec<GameItem>,
 }
 
-const CATALOG_VERSION: u32 = 3;
+const CATALOG_VERSION: u32 = 4;
 
 /// Nombre legible a partir del interno de EA: `cfAcc_EarringsEP01Hearts_GoldAqua` → `Earrings Hearts`.
 /// Se saltea el prefijo de edad y tipo, el código de pack y la variante de color.

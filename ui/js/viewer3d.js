@@ -52,7 +52,7 @@ const SCENES = {
   light: { label: "Claro", amb: 0.50, key: 0.55, fill: 0.22, rim: 0.05, tint: [1, 1, 1], line: [0.16, 0.16, 0.19], shadow: 0.28 },
   warm: { label: "Exterior", amb: 0.38, key: 0.74, fill: 0.16, rim: 0.10, tint: [1.0, 0.93, 0.82], line: [0.18, 0.15, 0.13], shadow: 0.34 },
 };
-const SKINS = [
+export const SKINS = [
   { label: "Muy clara", c: [0.96, 0.83, 0.74] }, { label: "Clara", c: [0.88, 0.71, 0.60] }, { label: "Media", c: [0.80, 0.65, 0.56] },
   { label: "Morena", c: [0.60, 0.43, 0.32] }, { label: "Oscura", c: [0.38, 0.26, 0.20] },
 ];
@@ -597,7 +597,7 @@ export async function open3D(it) {
 }
 
 /** Cuerpo base según edad y género de la prenda (`yf`, `ym`, `cu`, `pu`, `iu`). */
-function setOfAg(ag) {
+export function setOfAg(ag) {
   const adult = !!(ag & 0x78);
   return adult ? (ag & 0x1000 && !(ag & 0x2000) ? "ym" : "yf") : ag & 0x04 ? "cu" : ag & 0x02 ? "pu" : ag & 0x80 ? "iu" : null;
 }

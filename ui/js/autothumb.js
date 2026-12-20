@@ -3,19 +3,20 @@
  * prenda u objeto con su propia malla y textura, en un lienzo invisible, y se guarda
  * en IndexedDB para no volver a calcularla. Solo lectura: no toca la carpeta Mods.
  */
-import { D, store } from "./state.js";
-import { makeViewer, parseMeshes, c3get, c3image, isTranslucent } from "./viewer3d.js";
+import { D, store, APAR } from "./state.js";
+import { makeViewer, parseMeshes, c3get, c3image, isTranslucent, setOfAg, SKINS } from "./viewer3d.js";
 
-const VER = "v2";               // subir si cambia el render, para regenerar todo
+const VER = "v4";               // subir si cambia el render, para regenerar todo
 const PX = 512;                 // lado del lienzo de render (se recorta después)
 const OUT = 256;                // lado de la miniatura final
 const mem = new Map();          // clave -> URL del blob, o null si no se pudo
 const queue = [], waiting = new Map();
 let viewer = null, busy = false, db = null;
 
-const keyOf = it => {
+/** `key` (opcional): la parte de un color concreto, `TTTTTTTT/GGGGGGGG/IIII…`. */
+const keyOf = (it, key) => {
   const pk = store.L?.packages?.[it.p];
-  return pk && it.tgi ? `${VER}|${pk.rel}|${it.tgi}|${pk.modified}` : null;
+  return pk && it.tgi ? `${VER}|${pk.rel}|${key || it.tgi}|${pk.modified}` : null;
 };
 
 /* ---------- Caché persistente (IndexedDB) ---------- */
@@ -51,10 +52,10 @@ function getViewer() {
   if (viewer) { viewer.setScene("light"); viewer.setFloor(false); viewer.setMode("tex"); }
   return viewer;
 }
-async function render(it) {
+async function render(it, swKey) {
   const v = getViewer(); if (!v) return null;
-  const key = it.tgi.split(":").join("/");
-  v.clearParts(); v.setTexture(null);
+  const key = swKey || it.tgi.split(":").join("/");
+  v.clearParts(); v.setTexture(null); v.setBase([]);
   if (it.kind === "obj" || it.cat === "Objetos") {
     const ms = parseMeshes(await c3get(`/obj/${it.p}/${key}`));
     if (!ms.length) return null;
@@ -63,15 +64,45 @@ async function render(it) {
     ms.forEach((m, i) => v.addPart([m], imgs[i], false, false, !!imgs[i] && isTranslucent(imgs[i])));
     v.fit();
   } else {
-    const ms = parseMeshes(await c3get(`/mesh/${it.p}/${key}`));
-    if (!ms.length) return null;
+    let ms = [];
+    try { ms = parseMeshes(await c3get(`/mesh/${it.p}/${key}`)); } catch { /* sin malla propia */ }
+    if (!ms.length) return onSkin(v, it, key);
     let img = null; try { img = await c3image(`/tex/${it.p}/${key}`); } catch { /* sin textura: queda en arcilla */ }
     v.setMeshes(ms, false);
     v.setTexture(img);
+    // Barbas, pestañas y demás de la cara: con la cabeza base, para que no floten.
+    if (FACE.has(it.cat)) {
+      const info = await c3get(`/swatches/${it.p}/${key}`, "json").catch(() => null);
+      const set = info && setOfAg(info.ageGender || 0);
+      const head = set ? await c3get(`/base/${set}/head`).then(parseMeshes).catch(() => []) : [];
+      if (head.length) { v.setSkinColor(SKINS[1].c); v.setBase(head); }
+    }
     if (!img) v.setMode("clay");
   }
   const blob = await v.snapshot();
   v.setMode("tex");
+  return blob && crop(blob);
+}
+
+/* Maquillaje, iris, rubor, tatuajes y detalles de piel no traen malla: su textura se pinta
+ * sobre el cuerpo base del juego (la cara para lo de la cara, el cuerpo para el resto). */
+const FACE = new Set(["Maquillaje", "Iris", "Ojos", "Rubor", "Delineador", "Sombra de ojos", "Lápiz labial", "Cejas", "Pestañas", "Base", "Rostro", "Cabeza"]);
+async function onSkin(v, it, key) {
+  const info = await c3get(`/swatches/${it.p}/${key}`, "json").catch(() => null);
+  const set = info && setOfAg(info.ageGender || 0);
+  if (!set) return null;
+  const img = await c3image(`/tex/${it.p}/${key}`).catch(() => null);
+  if (!img) return null;
+  const face = FACE.has(it.cat) || it.cat === "Pelo";
+  const parts = face ? ["head"] : ["head", "top", "bottom", "shoes"];
+  const base = (await Promise.all(parts.map(s => c3get(`/base/${set}/${s}`).then(parseMeshes).catch(() => [])))).flat();
+  if (!base.length) return null;
+  v.setSkinColor(SKINS[1].c);
+  v.setMeshes(base, true);
+  v.setTexture(img);
+  // De frente (un poco girado) para que se vea la cara o el cuerpo entero.
+  v.setCam({ ...v.getCam(), yaw: face ? 0.25 : 0.35, pitch: 0.04 });
+  const blob = await v.snapshot();
   return blob && crop(blob);
 }
 
@@ -115,20 +146,20 @@ async function pump() {
   if (busy) return;
   busy = true;
   while (queue.length) {
-    const { it, k } = queue.shift();
+    const { it, k, sw } = queue.shift();
     let url = null;
     try {
       const saved = await dbGet(k);
       if (saved === "none") url = null;
       else if (saved instanceof Blob) url = URL.createObjectURL(saved);
       else {
-        const b = await render(it).catch(() => null);
+        const b = await render(it, sw).catch(() => null);
         await dbPut(k, b || "none");
         if (b) url = URL.createObjectURL(b);
       }
     } catch { url = null; }
     mem.set(k, url);
-    (waiting.get(k) || []).forEach(el => apply(el, url));
+    (waiting.get(k) || []).forEach(el => typeof el === "function" ? el(url) : apply(el, url));
     waiting.delete(k);
     await new Promise(r => setTimeout(r, 0)); // dejar respirar a la interfaz
   }
@@ -151,6 +182,48 @@ function want(el) {
   queue.push({ it, k });
   pump();
 }
+/** Miniatura de un color de la prenda (para el detalle): la URL, o null si no se pudo. */
+const swCache = new Map();
+export async function swatchThumb(it, idx) {
+  if (it.kind === "obj" || !it.tgi) return null;
+  const sk = it.p + "|" + it.tgi;
+  let list = swCache.get(sk);
+  if (!list) {
+    const info = await c3get(`/swatches/${it.p}/${it.tgi.split(":").join("/")}`, "json").catch(() => null);
+    list = info?.swatches?.map(s => s.key) || [];
+    swCache.set(sk, list);
+  }
+  const sw = list[idx];
+  const k = sw && keyOf(it, sw);
+  if (!k) return null;
+  if (mem.has(k)) return mem.get(k);
+  return new Promise(ok => {
+    if (waiting.has(k)) { waiting.get(k).push(ok); return; }
+    waiting.set(k, [ok]);
+    queue.unshift({ it, k, sw });
+    pump();
+  });
+}
+
+/* ---------- Por adelantado: cuando la app está quieta, de a una y sin apuro ---------- */
+let pre = null;
+async function preTick() {
+  if (APAR.preThumbs === false || document.hidden || queue.length || busy) return;
+  if (!pre || pre.lib !== store.L) pre = { lib: store.L, list: [...D.items.values()].filter(i => !i.thumb && i.tgi), i: 0 };
+  while (pre.i < pre.list.length) {
+    const it = pre.list[pre.i++], k = keyOf(it);
+    if (!k || mem.has(k)) continue;
+    if ((await dbGet(k)) !== undefined) continue;
+    const b = await render(it).catch(() => null);
+    await dbPut(k, b || "none");
+    return;
+  }
+}
+function schedulePre() {
+  const run = () => preTick().finally(() => setTimeout(schedulePre, 400));
+  if ("requestIdleCallback" in window) requestIdleCallback(run, { timeout: 5000 }); else setTimeout(run, 400);
+}
+
 let io = null;
 function watch(root) {
   root.querySelectorAll?.(".auto-th:not(.seen)").forEach(el => { el.classList.add("seen"); io.observe(el); });
@@ -162,5 +235,6 @@ export function startAutoThumbs() {
     want(e.target);
   }), { rootMargin: "200px" });
   watch(document);
+  setTimeout(schedulePre, 8000);
   new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) { if (n.classList.contains("auto-th")) watch(n.parentNode); else watch(n); } }))).observe(document.body, { childList: true, subtree: true });
 }

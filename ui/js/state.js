@@ -77,7 +77,7 @@ export const CT = { tab: 2, q: "", cls: "", cat: "", onlyDl: false, mods: [], to
 export const V = { list: [], cols: 1, rowH: 200, rows: 0, gap: 12, head: 30 };
 
 export const APAR_KEY = "modshelf-apariencia";
-export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home", notifyDl: true };
+export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home", notifyDl: true, preThumbs: true, lang: "es" };
 export const THUMB_SIZES = { sm: 120, md: 150, lg: 210 };
 export const isSimple = () => APAR.ui !== "advanced";
 export const ACCENTS = [
@@ -94,7 +94,7 @@ export const S = {
   view: APAR.startView || "home", gameOpen: false, cacheDirty: false, cacheSize: 0, undo: [], log: [],
   libBy: APAR.libBy === "folder" ? "folder" : "type",
   loc: APAR.libBy === "folder" ? { type: "folder", path: "Mods" } : { type: "cat", cat: "*cas" }, sel: new Set(), anchor: null, active: null,
-  f: { q: "", cat: "", creator: "", age: "", seg: null, conf: false, tray: "" },
+  f: { q: "", cat: "", creator: "", age: "", seg: null, conf: false, tray: "", weight: "" },
   segBy: "creator", mode: "grid", zoom: THUMB_SIZES[APAR.thumbSize] || 150,
   showInsp: true, treeQ: "", onlyMerges: false, conf: null, drag: null, checking: null, det: null,
 };

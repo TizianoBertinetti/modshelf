@@ -1,4 +1,5 @@
 /* ============================== Explorador, árbol, grilla e inspector ============================== */
+import { swatchThumb } from "./autothumb.js";
 import {
   $, $$, TAURI, CAP, SEGC, AGES, APAR, D, S, store, TRUSE, TS, V, CAT_KIND,
   fmt, esc, midTrim, plural, meterClass, debounce, dirOf, pkgName,
@@ -72,7 +73,7 @@ export function setLibBy(by) {
 }
 
 export function resetFilters() {
-  S.f = { q: "", cat: "", creator: "", age: "", seg: null, conf: false, tray: "" };
+  S.f = { q: "", cat: "", creator: "", age: "", seg: null, conf: false, tray: "", weight: "" };
 }
 export function openMerge(id, selectItem) {
   S.libBy = "folder";
@@ -297,7 +298,8 @@ export function renderTools() {
    <select class="select" id="fCat" aria-label="Categoría" ${S.loc.type === "cat" && S.loc.cat !== ALL_CAS ? "hidden" : ""}><option value="">Todas las categorías</option>${cats.map(c => `<option ${S.f.cat === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
    <select class="select" id="fCreator" aria-label="Creador"><option value="">Todos los creadores</option>${creators.map(c => `<option ${S.f.creator === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
    ${ages.length ? `<select class="select" id="fAge" aria-label="Edad"><option value="">Todas las edades</option>${AGES.filter(a => ages.includes(a)).map(a => `<option ${S.f.age === a ? "selected" : ""}>${a}</option>`).join("")}</select>` : ""}
-   <select class="select" id="sort" aria-label="Ordenar"><option value="name">Nombre</option><option value="creator">Creador</option><option value="size">Tamaño</option><option value="sw">Más colores</option><option value="date">Más nuevos</option></select>
+   <select class="select" id="sort" aria-label="Ordenar"><option value="name">Nombre</option><option value="creator">Creador</option><option value="size">Tamaño</option><option value="sw">Más colores</option><option value="date">Más nuevos</option><option value="tris">Más pesadas</option></select>
+   <select class="select" id="fWeight" aria-label="Peso en el juego" title="Cuántos triángulos tiene el modelo: las prendas muy pesadas hacen más lento el juego."><option value="">Peso: todas</option><option value="heavy" ${S.f.weight === "heavy" ? "selected" : ""}>Solo pesadas</option></select>
    ${store.TR ? `<select class="select" id="fTray" aria-label="Uso en Tray" title="Tray no incluye las familias de tus partidas guardadas: lo que no aparece en Tray puede estar en uso igual."><option value="">Uso en Tray: todos</option><option value="unused" ${S.f.tray === "unused" ? "selected" : ""}>Sin usar en Tray</option><option value="used" ${S.f.tray === "used" ? "selected" : ""}>Usados en Tray</option></select>` : ""}
    ${hasConf ? `<label class="toggle"><input type="checkbox" id="fConf" ${S.f.conf ? "checked" : ""}><span class="simple">Solo repetidas</span><span class="adv">Solo conflictos</span></label>` : ""}
    <label class="zoom" title="Tamaño de las miniaturas"><svg width="12" height="12" viewBox="0 0 12 12"><rect x="1" y="1" width="4" height="4" fill="currentColor"/><rect x="7" y="1" width="4" height="4" fill="currentColor"/><rect x="1" y="7" width="4" height="4" fill="currentColor"/><rect x="7" y="7" width="4" height="4" fill="currentColor"/></svg><input type="range" id="zoom" min="110" max="240" step="10" value="${S.zoom}" aria-label="Tamaño de las miniaturas" ${S.mode === "list" ? "disabled" : ""}></label>
@@ -310,7 +312,8 @@ export function renderTools() {
   if ($("#fAge")) $("#fAge").onchange = e => { S.f.age = e.target.value; refilter(); };
   if ($("#fConf")) $("#fConf").onchange = e => { S.f.conf = e.target.checked; refilter(); };
   if ($("#fTray")) $("#fTray").onchange = e => { S.f.tray = e.target.value; refilter(); };
-  $("#sort").onchange = e => { S.sort = e.target.value; renderList(true); };
+  $("#sort").onchange = async e => { S.sort = e.target.value; if (S.sort === "tris") await loadWeights(); renderList(true); };
+  $("#fWeight").onchange = async e => { S.f.weight = e.target.value; if (S.f.weight) await loadWeights(); renderPills(); renderList(true); };
   $("#zoom").oninput = e => { S.zoom = +e.target.value; layout(); drawVisible(); };
   $$("[data-mode]", t).forEach(b => b.onclick = () => {
     S.mode = b.dataset.mode;
@@ -323,6 +326,7 @@ function syncFilterControls() {
   const q = $("#q"); if (q && q.value !== S.f.q) q.value = S.f.q;
   ["cat", "creator", "age", "tray"].forEach(x => { const el = $("#f" + x[0].toUpperCase() + x.slice(1)); if (el) el.value = S.f[x] || ""; });
   const c = $("#fConf"); if (c) c.checked = S.f.conf;
+  const w = $("#fWeight"); if (w) w.value = S.f.weight || "";
 }
 export function renderPills() {
   const p = $("#pills"); if (!p) return;
@@ -332,6 +336,7 @@ export function renderPills() {
   if (f.creator) out.push(["creator", `Creador: ${f.creator}`]);
   if (f.age) out.push(["age", f.age]);
   if (f.conf) out.push(["conf", "Solo conflictos"]);
+  if (f.weight) out.push(["weight", "Solo pesadas"]);
   if (f.tray) out.push(["tray", f.tray === "unused" ? "Sin usar en Tray" : "Usados en Tray"]);
   if (f.seg) out.push(["seg", `${f.seg.by === "creator" ? "Creador" : "Categoría"}: ${f.seg.label}`]);
   p.innerHTML = out.map(([k, l]) => `<span class="fpill">${esc(l)}<button data-unf="${k}" aria-label="Quitar filtro ${esc(l)}">✕</button></span>`).join("") + (out.length > 1 ? `<button class="link" data-unf="all">Quitar todos</button>` : "");
@@ -344,13 +349,34 @@ export function renderPills() {
   });
 }
 
+/* ------------------------------ Peso en el juego (triángulos) ------------------------------ */
+let TRIS = null, TRIS_LIB = null, trisLoading = null;
+/** Umbral de "pesada" por tipo de prenda (el mismo criterio que el visor 3D). */
+const HEAVY = { "Pelo": 40000, "Cuerpo entero": 28000, "Partes de arriba": 22000, "Partes de abajo": 22000, "Calzado": 15000 };
+const isHeavy = i => (TRIS?.get(i.id) || 0) >= (HEAVY[i.cat] || 12000);
+async function loadWeights() {
+  if (TRIS && TRIS_LIB === store.L) return;
+  if (!TAURI) return;
+  if (!trisLoading) {
+    toast("Calculando cuántos triángulos tiene cada prenda… La primera vez puede tardar unos minutos; después es al instante.");
+    trisLoading = TAURI.core.invoke("mesh_weights").then(list => {
+      const by = new Map(); D.items.forEach(i => by.set(i.p + "|" + i.tgi, i.id));
+      TRIS = new Map(); TRIS_LIB = store.L;
+      list.forEach(w => { const id = by.get(w.p + "|" + w.key); if (id) TRIS.set(id, w.tris); });
+    }).catch(e => { toast("No se pudo calcular el peso: " + e); }).finally(() => { trisLoading = null; });
+  }
+  await trisLoading;
+}
+/** Triángulos de un ítem, si ya se calcularon (para el detalle). */
+export const trisOf = i => TRIS?.get(i.id);
+
 /* ------------------------------ Lista virtualizada ------------------------------ */
 function filtered() {
   if (!isItemLoc()) return [];
   const f = S.f, q = f.q.toLowerCase();
-  const v = locItems().filter(i => (!f.cat || i.cat === f.cat) && (!f.creator || i.creator === f.creator) && (!f.age || i.ages.includes(f.age)) && (!f.conf || i.conflict) && (!f.tray || !store.TR || (f.tray === "unused") === !TRUSE.has(i.id)) && (!f.seg || f.seg.values.includes(i[f.seg.by])) && (!q || i.name.toLowerCase().includes(q) || i.creator.toLowerCase().includes(q) || i.tgi.toLowerCase().includes(q)));
+  const v = locItems().filter(i => (!f.cat || i.cat === f.cat) && (!f.creator || i.creator === f.creator) && (!f.age || i.ages.includes(f.age)) && (!f.conf || i.conflict) && (!f.weight || isHeavy(i)) && (!f.tray || !store.TR || (f.tray === "unused") === !TRUSE.has(i.id)) && (!f.seg || f.seg.values.includes(i[f.seg.by])) && (!q || i.name.toLowerCase().includes(q) || i.creator.toLowerCase().includes(q) || i.tgi.toLowerCase().includes(q)));
   const k = S.sort || "name";
-  v.sort((a, b) => k === "size" ? b.size - a.size : k === "sw" ? b.sw - a.sw : k === "date" ? b.date.localeCompare(a.date) : String(a[k]).localeCompare(String(b[k])));
+  v.sort((a, b) => k === "tris" ? (TRIS?.get(b.id) || 0) - (TRIS?.get(a.id) || 0) || a.name.localeCompare(b.name) : k === "size" ? b.size - a.size : k === "sw" ? b.sw - a.sw : k === "date" ? b.date.localeCompare(a.date) : String(a[k]).localeCompare(String(b[k])));
   return v;
 }
 export function renderList(resetScroll) {
@@ -519,14 +545,20 @@ export function renderInsp() {
    <h3>${esc(it.short)}</h3><div class="by">de <button class="link" id="byCreator">${esc(it.creator)}</button></div>
    ${cf ? `<div class="alert"><span>Tenés otra copia de esto en otro archivo.</span><button class="btn sm" id="goConf">Revisar</button></div>` : ""}
    ${hooks.trayNote?.(it) || ""}
-   <dl class="dl"><dt class="adv">Nombre interno</dt><dd class="mono adv" style="font-size:.85rem;word-break:break-all;text-align:right;white-space:normal" title="${esc(it.name)}">${esc(it.name)}</dd><dt>Categoría</dt><dd>${esc(it.cat)}</dd><dt>Edad / género</dt><dd>${it.ages.length ? `${it.ages[0]} a ${it.ages.at(-1)}` : "—"} · ${it.gender}</dd><dt>Archivo modificado</dt><dd>${it.date}</dd><dt>Archivo</dt><dd class="mono" style="font-size:.85rem" title="${esc(D.merges.get(it.merge).name)}">${esc(midTrim(D.merges.get(it.merge).name, 26))}</dd></dl>
+   <dl class="dl"><dt class="adv">Nombre interno</dt><dd class="mono adv" style="font-size:.85rem;word-break:break-all;text-align:right;white-space:normal" title="${esc(it.name)}">${esc(it.name)}</dd><dt>Categoría</dt><dd>${esc(it.cat)}</dd>${trisOf(it) ? `<dt>Peso en el juego</dt><dd>${trisOf(it).toLocaleString("es")} triángulos${isHeavy(it) ? " · <b>pesada</b>" : ""}</dd>` : ""}<dt>Edad / género</dt><dd>${it.ages.length ? `${it.ages[0]} a ${it.ages.at(-1)}` : "—"} · ${it.gender}</dd><dt>Archivo modificado</dt><dd>${it.date}</dd><dt>Archivo</dt><dd class="mono" style="font-size:.85rem" title="${esc(D.merges.get(it.merge).name)}">${esc(midTrim(D.merges.get(it.merge).name, 26))}</dd></dl>
    <div class="muted adv" style="font-size:.88rem;margin-bottom:5px">Recursos DBPF (${it.res})</div>
    <div class="res adv">${types.map(([t, d, n]) => `<div><b>${t}</b><span>${n > 1 ? `${n} × ` : ""}${d}</span></div>`).join("")}<div><b>Total</b><span>${it.res} recursos${it.shared ? `, ${it.shared} compartidos con otros ítems` : ""}</span></div><div><b>TGI</b><span title="${esc(it.tgi)}">${esc(it.tgi)}</span></div></div>
    <div class="stack-v">${TAURI ? `<button class="btn primary" id="open3d">Ver en 3D</button>` : ""}<button class="btn adv" id="copyName">Copiar nombre interno</button><button class="btn" id="offFile" data-write data-real title="El juego deja de cargar el archivo; no se borra">Desactivar su archivo</button>${it.cat !== "Objetos" ? '<button class="btn" id="rndBtn" data-write data-real>Sims al azar…</button>' : ""}${byCat ? '<button class="btn" id="openFile">Ver en su archivo</button>' : '<button class="btn" data-write data-real data-act="move">Mover a otro merge…</button><button class="btn" data-write data-real data-act="extract">Extraer como .package suelto</button><button class="btn danger" data-write data-real data-act="remove">Quitar del merge</button>'}</div></div>`;
   $("#iPrev").onclick = () => stepActive(-1);
   $("#iNext").onclick = () => stepActive(1);
   $$("[data-sw]", el).forEach(b => b.onclick = () => {
-    $("#hero").innerHTML = it.thumb && +b.dataset.sw === 0 ? itemThumb(it) : thumb(it.kind, it.colors[+b.dataset.sw]);
+    const k = +b.dataset.sw;
+    $("#hero").innerHTML = k === 0 ? itemThumb(it) : thumb(it.kind, it.colors[k]);
+    // Sin foto de ese color: se renderiza desde el modelo 3D.
+    if (k > 0 || !it.thumb) swatchThumb(it, k).then(u => {
+      const h = $("#hero");
+      if (u && h && $$("[data-sw]", el)[k]?.classList.contains("on")) h.innerHTML = `<img src="${u}" alt="" decoding="async" draggable="false" class="auto-sw">`;
+    });
     $$("[data-sw]", el).forEach(x => x.classList.toggle("on", x === b));
   });
   $("#byCreator").onclick = () => { resetFilters(); S.f.creator = it.creator; syncFilterControls(); renderBar(); renderPills(); renderList(true); toast(`Mostrando todo lo de ${it.creator} ${byCat ? "en esta vista" : "en este archivo"}`); };

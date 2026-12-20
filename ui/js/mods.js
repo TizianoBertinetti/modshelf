@@ -1,5 +1,5 @@
 /* ============================== Activar / desactivar, perfiles y copias exactas ============================== */
-import { $, $$, TAURI, S, D, esc, fmt, plural, toast, pushUndo, blocked, changed, hooks } from "./state.js";
+import { $, $$, TAURI, S, D, store, esc, fmt, plural, toast, pushUndo, blocked, changed, hooks, itemThumb } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 
 const base = r => r.split("\\").pop();
@@ -111,6 +111,43 @@ export async function openDuplicates() {
       });
       toast(`Listo: ${plural(r.moved.length, "copia sacada", "copias sacadas")}`, { undo: true });
     } catch (e) { toast("No se pudo: " + e); go.disabled = false; go.textContent = "Reintentar"; }
+  };
+}
+
+/* ------------------------------ Prendas sin su malla ------------------------------ */
+/** Pack de EA en el nombre interno (EP01, GP06, SP12…): el recolor necesita ese pack. */
+const packOf = n => (/(?:EP|GP|SP|FP)\d{2}(?!\d)/.exec(n || "") || [])[0] || "";
+export async function openNoMesh() {
+  const T = "Prendas que no se ven";
+  openModal(`<div class="modal-h"><h2>${T}</h2></div><div class="modal-b"><p class="muted">Revisando qué malla usa cada prenda y si está en tu carpeta Mods o en el juego. Puede tardar un par de minutos…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
+  let r;
+  try { r = await TAURI.core.invoke("missing_meshes"); } catch (e) { toast("No se pudo revisar: " + e); closeModal(); return; }
+  if ($("#modal")?.querySelector("h2")?.textContent !== T) return;
+  const byKey = new Map(); D.items.forEach(i => byKey.set(i.p + "|" + i.tgi, i));
+  const files = new Map();
+  r.forEach(x => {
+    const it = byKey.get(x.p + "|" + x.key); if (!it) return;
+    if (!files.has(x.p)) files.set(x.p, []);
+    files.get(x.p).push(it);
+  });
+  const L = store.L, list = [...files.entries()].map(([p, its]) => ({ rel: L.packages[p].rel, its, pack: packOf(its[0].name) }));
+  const n = list.reduce((a, f) => a + f.its.length, 0);
+  openModal(`<div class="modal-h"><h2>${T}</h2></div><div class="modal-b">
+    ${list.length ? `<p>Encontramos <b>${plural(n, "prenda", "prendas")}</b> en ${plural(list.length, "archivo", "archivos")} cuya forma (la malla) no está ni en tu carpeta Mods ni en el juego. En el juego se ven <b>invisibles</b> o no aparecen.</p>
+    <p class="muted">Suele pasar con los <b>recolores</b>: necesitan la prenda original de otro creador, o un pack de EA que no tenés instalado.</p>
+    <div class="nm-list">${list.map((f, k) => `<label class="nm-file"><input type="checkbox" class="org-opt" data-nm="${k}" checked>
+      <span class="nm-th">${f.its.slice(0, 3).map(i => `<span class="th">${itemThumb(i)}</span>`).join("")}</span>
+      <span class="nm-txt"><b>${esc(f.its[0].short)}</b>${f.its.length > 1 ? ` <span class="muted">y ${plural(f.its.length - 1, "prenda más", "prendas más")}</span>` : ""}
+      <span class="muted">${f.pack ? `Puede necesitar el pack <b>${f.pack}</b> o una prenda de otro creador.` : `Falta la prenda original${f.its[0].creator && f.its[0].creator !== "Sin identificar" ? `; buscala en la página de <b>${esc(f.its[0].creator)}</b>` : ""}.`}</span>
+      <span class="mono muted adv">${esc(f.rel)}</span></span></label>`).join("")}</div>
+    <p class="org-note">Desactivar no borra nada: el juego deja de cargarlos y los volvés a activar desde Herramientas → Mods desactivados. Si un archivo trae otras prendas que sí se ven, también se desactivan.</p>`
+    : "<p><b>Todas tus prendas tienen su malla.</b> No hay recolores huérfanos.</p>"}</div>
+    <div class="modal-f"><button class="btn" data-close>Cerrar</button>${list.length ? `<button class="btn primary" id="nmGo" data-write data-real>Desactivar los elegidos</button>` : ""}</div>`, { wide: true });
+  const go = $("#nmGo");
+  if (go) go.onclick = async () => {
+    const rels = $$("[data-nm]").filter(c => c.checked).map(c => list[+c.dataset.nm].rel);
+    if (!rels.length) { toast("Elegí al menos un archivo."); return; }
+    if (await setEnabled(rels, false, `desactivar ${plural(rels.length, "archivo sin malla", "archivos sin malla")}`)) closeModal();
   };
 }
 
