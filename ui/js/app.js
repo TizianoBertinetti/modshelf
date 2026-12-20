@@ -197,8 +197,27 @@ async function boot(rescan, quiet) {
     if (rescan && !quiet) toast(`Listo: ${plural(lib.reindexed, "archivo leído", "archivos leídos")} de nuevo`);
   } catch (err) {
     if (bg) { S.checking = null; refreshChrome(); toast("No se pudo revisar Mods: " + err); }
-    else { bootEl.classList.add("err"); $("#bootT").textContent = "No se pudo leer la carpeta Mods"; $("#bootS").textContent = String(err); }
+    else { bootEl.classList.add("err"); $("#bootT").textContent = "No se pudo leer la carpeta Mods"; $("#bootS").textContent = String(err); bootActions(bootEl); }
   } finally { un(); }
+}
+
+/* Si no se pudo leer Mods al abrir (por ejemplo, una PC sin el juego o con Mods en otro lado),
+ * se ofrece elegir la carpeta a mano o volver a intentar, en vez de dejar la pantalla sin salida. */
+function bootActions(bootEl) {
+  const box = bootEl.querySelector(":scope > div");
+  if (!box || box.querySelector(".boot-act")) return;
+  const act = document.createElement("div");
+  act.className = "boot-act";
+  act.innerHTML = '<button class="btn primary" id="bootPick">Elegir la carpeta Mods…</button><button class="btn" id="bootRetry">Volver a intentar</button>';
+  box.appendChild(act);
+  $("#bootRetry").onclick = () => location.reload();
+  $("#bootPick").onclick = async () => {
+    let dir;
+    try { dir = await TAURI.dialog.open({ directory: true, multiple: false, title: "Elegí la carpeta Mods de Los Sims 4" }); } catch (e) { $("#bootS").textContent = "No se pudo abrir el selector: " + e; return; }
+    if (!dir) return;
+    try { await TAURI.core.invoke("set_mods_dir", { path: Array.isArray(dir) ? dir[0] : dir }); location.reload(); }
+    catch (e) { $("#bootS").textContent = String(e); }
+  };
 }
 
 async function pollGame() {

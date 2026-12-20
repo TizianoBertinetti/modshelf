@@ -396,6 +396,8 @@ tr:last-child td{border-bottom:0}
 .boot .meter i{width:100%;transform-origin:left center;transform:scaleX(0);transition:transform var(--t-fast) linear}
 .boot p{color:var(--ink-2);font-size:.94rem}
 .boot.err h2{color:var(--err-ink)}
+.boot.err .meter{display:none}
+.boot-act{display:flex;gap:8px;justify-content:center;margin-top:18px;flex-wrap:wrap}
 .cf-files{display:grid;gap:8px;margin:14px 0}
 .cf-file{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--panel)}
 .cf-file .nm{font-family:var(--font-mono);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

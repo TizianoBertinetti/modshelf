@@ -142,7 +142,7 @@ pub fn validate_mods_dir(raw: &str) -> AppResult<PathBuf> {
     }
     let canon = p.canonicalize()?;
     let s = canon.to_string_lossy();
-    let plain = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
+    let plain = PathBuf::from(plain_path(&s));
     let named_mods = plain
         .file_name()
         .and_then(|n| n.to_str())
@@ -151,6 +151,13 @@ pub fn validate_mods_dir(raw: &str) -> AppResult<PathBuf> {
         return Err("Elegí la carpeta que se llama «Mods», dentro de la carpeta de Los Sims 4.".into());
     }
     Ok(plain)
+}
+
+/// Saca el prefijo `\\?\` que agrega `canonicalize`; en rutas de red `\\?\UNC\srv\x` queda `\\srv\x`.
+fn plain_path(s: &str) -> String {
+    s.strip_prefix(r"\\?\UNC\")
+        .map(|u| format!(r"\\{u}"))
+        .unwrap_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(s).to_string())
 }
 
 /// Identifica la carpeta Mods en los nombres de archivo de la caché.
@@ -535,6 +542,13 @@ fn run_details(app: tauri::AppHandle, root: PathBuf, job: Arc<DetailsJob>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_path_handles_local_and_network() {
+        assert_eq!(super::plain_path(r"\\?\C:\Juegos\Mods"), r"C:\Juegos\Mods");
+        assert_eq!(super::plain_path(r"\\?\UNC\srv\comp\Sims\Mods"), r"\\srv\comp\Sims\Mods");
+        assert_eq!(super::plain_path(r"D:\Mods"), r"D:\Mods");
+    }
+
     use super::*;
 
     fn job(n: usize) -> DetailsJob {

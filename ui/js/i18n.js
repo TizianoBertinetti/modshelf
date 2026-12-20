@@ -192,6 +192,9 @@ const EN = {
   "# archivo dañado queda donde está": "# damaged file stays where it is", "# archivos dañados quedan donde están": "# damaged files stay where they are",
   "# parte translúcida": "# translucent part", "# partes translúcidas": "# translucent parts", "# sin textura": "# without texture",
   "# archivo supera # MB": "# file over # MB", "# archivo muy grande": "# very large file",
+  "No se pudo leer la carpeta Mods": "Couldn't read the Mods folder", "Elegir la carpeta Mods…": "Choose the Mods folder…", "Volver a intentar": "Try again",
+  "No se encontró la carpeta Mods de Los Sims 4 en Documentos.": "The Sims 4 Mods folder wasn't found in Documents.", "Leyendo tu carpeta Mods…": "Reading your Mods folder…",
+  "La primera vez tarda un poco; después se usa la caché.": "The first time takes a while; after that the cache is used.",
   "Conflicto": "Conflict", "# de #": "# of #", "Unisex": "Unisex", "Niño pequeño": "Toddler", "Bebé": "Baby",
   "Rojo": "Red", "Azul": "Blue", "Gris": "Gray", "Gris oscuro": "Dark gray",
   // Frases con partes en negrita (se traducen enteras)
