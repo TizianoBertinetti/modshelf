@@ -378,7 +378,10 @@ tr:last-child td{border-bottom:0}
   .sidebar .brand{justify-content:center;padding:12px 6px}
   .sidebar .brand-text,.sidebar .lbl,.sidebar .side-label,.sidebar .kbd,.storage{display:none}
   .nav,.flow{justify-content:center;position:relative;padding-left:0;padding-right:0}
-  .nav .count{position:absolute;top:2px;right:2px;margin:0}
+  .nav .count{display:none}
+  .nav .count:is(.red,.blue,.green):not(:empty){display:block;position:absolute;top:6px;right:9px;width:8px;height:8px;padding:0;margin:0;border-radius:50%;font-size:0;background:var(--err-dot)}
+  .nav .count.blue:not(:empty){background:var(--ai)}
+  .nav .count.green:not(:empty){background:var(--ok-dot)}
   .lrow{grid-template-columns:36px minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) 56px 70px}.lrow>:first-child{display:none}
   .ex-head .compo-top>span{display:none}
 }
