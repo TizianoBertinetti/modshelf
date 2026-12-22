@@ -113,7 +113,7 @@ Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 
 Probado con 2.939 archivos y 110 GB de mods: 400.916 partes de CAS leídas al 99,9 %, agrupadas en 31.727 ítems y
 13.176 objetos. Con la caché, la app se abre en unos 2,6 s; sin caché y con el disco frío se puede usar a los 6 s,
-mientras termina de leer en segundo plano. El detalle de cada medición está en [detalles técnicos](docs/detalles-tecnicos.md).
+mientras termina de leer en segundo plano.
 
 ## Compilar
 
@@ -128,7 +128,8 @@ node --test tests/ui/history.test.mjs
 ```
 
 El instalador se arma con `scripts\empaquetar.ps1` (necesita `cargo install tauri-cli` y Node); deja todo en `dist\`.
-Ver [cómo publicar una versión](docs/publicar-version.md).
+Con la variable `TAURI_SIGNING_PRIVATE_KEY` deja además la firma y el `latest.json` que usa el actualizador; sin ella, el
+instalador sale sin firmar. Un tag `v<versión>` arma lo mismo en GitHub y deja la release en borrador.
 
 Para probar sin tocar la carpeta real: `$env:MODSHELF_MODS="C:\ruta\a\una\copia\Mods"` antes de abrir la app.
 

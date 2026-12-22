@@ -18,7 +18,7 @@ jobs:
       - name: Armar el paquete
         shell: pwsh
         env:
-          # Opcionales: sin ellos el instalador sale sin firmar (ver docs/publicar-version.md).
+          # Opcionales: sin ellos el instalador sale sin firmar.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./scripts/empaquetar.ps1 -Tag $env:GITHUB_REF_NAME

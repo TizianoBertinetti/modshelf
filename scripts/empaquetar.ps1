@@ -1,8 +1,8 @@
 ﻿# Arma el paquete de una versión en dist\: tests, lint, instalador NSIS, SHA-256 y notas.
 # Lo usan el workflow de GitHub Actions y quien quiera armarlo a mano:
 #   powershell -ExecutionPolicy Bypass -File scripts\empaquetar.ps1
-# La firma del actualizador se toma solo de la variable TAURI_SIGNING_PRIVATE_KEY (ver
-# docs/publicar-version.md). Sin ella sale un instalador sin firmar y sin latest.json.
+# La firma del actualizador se toma solo de la variable TAURI_SIGNING_PRIVATE_KEY.
+# Sin ella sale un instalador sin firmar y sin latest.json.
 param(
   [string]$Tag,      # si se pasa (v0.1.0), tiene que coincidir con la versión
   [switch]$SinTests
