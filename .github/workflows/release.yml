@@ -1,0 +1,33 @@
+name: Release
+
+# Al subir un tag vX.Y.Z: tests, instalador y SHA-256 en una Release en BORRADOR (se publica a mano).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo install tauri-cli --version 2.13.1 --locked
+      - name: Armar el paquete
+        shell: pwsh
+        env:
+          # Opcionales: sin ellos el instalador sale sin firmar (ver docs/publicar-version.md).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./scripts/empaquetar.ps1 -Tag $env:GITHUB_REF_NAME
+      - name: Crear la Release en borrador
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path dist/latest.json)) { Write-Output "::warning::Paquete sin firmar: falta el secreto TAURI_SIGNING_PRIVATE_KEY." }
+          $files = @(Get-ChildItem dist -File | Where-Object Name -ne 'notas.md' | ForEach-Object FullName)
+          gh release create $env:GITHUB_REF_NAME $files --draft --verify-tag --title "Modshelf $env:GITHUB_REF_NAME" --notes-file dist/notas.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
