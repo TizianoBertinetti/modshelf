@@ -7,6 +7,7 @@ mod commands;
 mod dto;
 mod error;
 mod game;
+mod log;
 mod pose;
 mod protocols;
 mod sim;
@@ -18,6 +19,7 @@ mod win32;
 pub(crate) use protocols::cors_origin;
 
 use dto::to_dto;
+use tauri::Manager;
 use state::{app_dir, cache_path, default_mods, folder_tag, AppState, WorkerPool};
 
 fn run_cli(args: &[String]) -> bool {
@@ -84,6 +86,9 @@ fn main() {
     if run_cli(&args) {
         return;
     }
+    log::install_panic_hook();
+    commands::history::session_start();
+    log::info(concat!("abre Modshelf ", env!("CARGO_PKG_VERSION")));
 
     let pool = WorkerPool::new(8);
     let pool_thumb = pool.clone();
@@ -91,6 +96,15 @@ fn main() {
     let pool_tray = pool.clone();
 
     tauri::Builder::default()
+        // Va primero: una segunda copia solo trae al frente la ventana abierta y se cierra, así
+        // dos procesos nunca escriben a la vez en Mods, la caché o el historial.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
@@ -121,7 +135,6 @@ fn main() {
             commands::edit::reveal,
             commands::edit::remove_items,
             commands::edit::set_random,
-            commands::edit::undo_change,
             commands::edit::plan_merge,
             commands::edit::merge_files,
             commands::edit::resolve_conflicts,
@@ -142,7 +155,6 @@ fn main() {
             commands::edit::free_space,
             commands::organize::plan_organize,
             commands::organize::apply_organize,
-            commands::organize::undo_organize,
             commands::settings::set_mods_dir,
             commands::catalog::game_catalog,
             commands::mods_state::list_disabled,
@@ -162,6 +174,14 @@ fn main() {
             commands::meshes::mesh_weights,
             commands::update::check_update,
             commands::update::install_update,
+            commands::history::history_list,
+            commands::history::history_check,
+            commands::history::history_undo,
+            commands::history::history_discard,
+            commands::history::backups_info,
+            commands::history::backups_clean,
+            commands::history::log_ui,
+            commands::history::diagnostics,
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar Modshelf");

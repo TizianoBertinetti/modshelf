@@ -5,10 +5,11 @@ import { resumeBisect } from "./mods.js";
 import { startDlWatch } from "./catalog.js";
 import {
   $, $$, TAURI, D, S, store, APAR, V,
-  fmt, plural, fileCount, modsTotal, buildFromLibrary,
+  fmt, esc, plural, fileCount, modsTotal, buildFromLibrary,
   applyAppearance, saveAppearance, wireSystemThemeListener, wireThumbFallback,
-  applyGuards, toast, undo, hooks,
+  applyGuards, toast, undo, hooks, history,
 } from "./state.js";
+import { pendingTop } from "./history.js";
 import {
   closeModal, trapFocus, wireModalBackdrop, openHelp, wireThumbEvents,
   openPalette, closePalette, wirePalette, clearCache, syncSettingsAppearanceUI,
@@ -24,7 +25,7 @@ import { renderHome, renderConflicts } from "./home-conflicts.js";
 import { renderInstall, wireNativeDrop } from "./install.js";
 import { ctDownloads, renderCatalog } from "./catalog.js";
 import { loadTray, trayWarn, trayNote, renderTray } from "./tray.js";
-import { renderToolsPage, renderHistory, renderSettingsPage, setUIMode, syncUISeg, openOrganize, maybeWelcome } from "./pages.js";
+import { renderToolsPage, renderHistory, renderSettingsPage, setUIMode, syncUISeg, openOrganize, maybeWelcome, showUpdate, confirmUndo } from "./pages.js";
 
 /* ------------------------------ Cromo y navegación ------------------------------ */
 function refreshChrome() {
@@ -36,8 +37,9 @@ function refreshChrome() {
   cp.className = "pill adv" + (S.cacheDirty ? " warn" : "");
   cp.innerHTML = `<span class="dot"></span>Caché ${fmt(S.cacheSize)}`;
   cp.dataset.origTitle = S.cacheDirty ? "Hay cambios: borrá la caché de miniaturas" : "La caché de miniaturas está al día";
-  $("#undoBtn").disabled = !S.undo.length || S.gameOpen;
-  $("#undoBtn").title = S.gameOpen ? "Cerrá Los Sims 4 para deshacer" : S.undo.length ? `Deshacer: ${S.undo.at(-1).label} (Ctrl+Z)` : "Nada para deshacer";
+  const last = pendingTop(history.entries);
+  $("#undoBtn").disabled = !last || history.busy || S.gameOpen;
+  $("#undoBtn").title = S.gameOpen ? "Cerrá Los Sims 4 para deshacer" : last ? `Deshacer: ${last.label} (Ctrl+Z)` : "Nada para deshacer";
   $("#cMerges").textContent = D.items.size ? D.items.size.toLocaleString("es") : "";
   $("#cConf").textContent = D.conflicts.filter(c => c.status === "open").length || "";
   $$(".nav").forEach(n => { const on = n.dataset.go === S.view || (S.view === "install" && n.dataset.go === "tools"); n.classList.toggle("on", on); n.setAttribute("aria-current", on ? "page" : "false"); });
@@ -46,7 +48,10 @@ function refreshChrome() {
   if (store.L && store.L.pending) ib += `<div class="infobar"><span class="dot"></span>Leyendo las prendas y objetos de cada archivo (<span id="detTxt">${detText()}</span>). Ya podés usar la app: los archivos que faltan aparecen sin sus ítems, y los de la carpeta que abras se leen primero.</div>`;
   if (S.checking) ib += `<div class="infobar"><span class="dot"></span>Revisando si algo cambió en Mods desde la última vez (<span id="checkTxt">${S.checking.t ? `${S.checking.d.toLocaleString("es")} de ${S.checking.t.toLocaleString("es")} archivos` : "empezando"}</span>). Ya podés mirar y buscar; los cambios se habilitan al terminar.</div>`;
   if (S.cacheDirty && !S.gameOpen) ib += `<div class="infobar warn"><span class="dot"></span>Cambiaste mods: borrá <span class="mono">localthumbcache.package</span> (${fmt(S.cacheSize)}) para que el juego regenere las miniaturas.<button class="btn sm" data-write id="clearCache">Borrar caché</button></div>`;
+  if (S.update) ib += `<div class="infobar"><span class="dot"></span>Hay una versión nueva de Modshelf (${esc(S.update.version)}).<button class="btn sm" id="updSee">Ver</button><button class="btn sm ghost" id="updLater">Ahora no</button></div>`;
   $("#infobars").innerHTML = ib;
+  const us = $("#updSee"); if (us) us.onclick = () => showUpdate(S.update);
+  const ul = $("#updLater"); if (ul) ul.onclick = () => { S.update = null; refreshChrome(); };
   const cc = $("#clearCache"); if (cc) cc.onclick = clearCache;
   $("#storage").innerHTML = `<div class="row"><span>Carpeta Mods</span><b>${fmt(modsTotal())}</b></div><div class="row muted"><span>${fileCount().toLocaleString("es")} archivos</span><span class="adv">${D.merges.size} merges</span></div>`;
   const sl = $("#statusLeft");
@@ -77,6 +82,7 @@ function showLibrary(lib) {
 
 /* ------------------------------ Registro de hooks ------------------------------ */
 Object.assign(hooks, {
+  confirmUndo,
   refreshChrome, renderView, refreshAll, refreshFiles, showLibrary, go, openOrganize,
   openMerge, openFolder, layout, drawVisible, syncSettingsAppearanceUI,
   loadTray, openWizard, openHelp, openSettings: () => go("set"), openPalette, clearCache,
@@ -192,6 +198,8 @@ async function boot(rescan, quiet) {
     refreshChrome(); renderView(true);
     const sc = $("#scroll"); if (sc && s && s.scroll) { sc.scrollTop = s.scroll; drawVisible(); }
     if (!store.L.pending) loadTray();
+    // El historial es de cada carpeta Mods y está en disco: se lee en cada escaneo.
+    history.refresh();
     if (!rescan) { maybeWelcome(); resumeBisect(); startDlWatch(); }
     if (bg && lib.reindexed) toast(`Mods revisado: ${plural(lib.reindexed, "archivo cambió", "archivos cambiaron")} desde la última vez`);
     if (rescan && !quiet) toast(`Listo: ${plural(lib.reindexed, "archivo leído", "archivos leídos")} de nuevo`);
@@ -226,6 +234,21 @@ async function pollGame() {
   setTimeout(pollGame, 5000);
 }
 
+/* Aviso de versión nueva al abrir: se puede apagar en Ajustes y, si no hay red o todavía no hay
+ * versiones publicadas, no dice nada. */
+function checkUpdateQuietly() {
+  if (!TAURI || APAR.updateCheck === false) return;
+  TAURI.core.invoke("check_update").then(u => { if (u.version) { S.update = u; refreshChrome(); } }).catch(() => {});
+}
+
+/* Errores de la interfaz al registro local (para «Copiar diagnóstico»), con tope por sesión. */
+let uiErrors = 0;
+function logUi(message) {
+  if (TAURI && uiErrors++ < 20) TAURI.core.invoke("log_ui", { message: String(message) }).catch(() => {});
+}
+addEventListener("error", e => logUi(`${e.message} (${String(e.filename || "").split("/").pop()}:${e.lineno})`));
+addEventListener("unhandledrejection", e => logUi(e.reason?.message || e.reason));
+
 wireSystemThemeListener();
 wireThumbFallback();
 startAutoThumbs();
@@ -240,3 +263,4 @@ wireSelbar();
 wireNativeDrop(ctDownloads);
 boot();
 pollGame();
+checkUpdateQuietly();

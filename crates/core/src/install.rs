@@ -323,7 +323,14 @@ pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditRe
         let mut rel = rel_join(&it.folder, &it.name);
         let mut target = mods.join(&rel);
         if target.exists() {
-            match it.on_existing {
+            // Dos archivos de la misma tanda con el mismo destino: el segundo no reemplaza al
+            // primero, porque lo que se guarda en la copia tiene que ser lo que ya estaba en Mods.
+            let lower = rel.to_lowercase();
+            let on_existing = match it.on_existing {
+                OnExisting::Replace if out.created.iter().any(|c| c.to_lowercase() == lower) => OnExisting::KeepBoth,
+                other => other,
+            };
+            match on_existing {
                 OnExisting::Skip => {
                     out.skipped += 1;
                     continue;
@@ -454,6 +461,29 @@ mod tests {
         assert_eq!(std::fs::read(mods.join("CC/Dos.package")).unwrap(), b"otro");
         assert!(!mods.join("Mod").exists()); // la carpeta creada se borra al deshacer
         assert!(mods.join("CC").exists());
+    }
+
+    #[test]
+    fn same_destination_twice_never_loses_the_original() {
+        let d = dir("twice");
+        let mods = d.join("Mods");
+        std::fs::create_dir_all(mods.join("CC")).unwrap();
+        std::fs::write(mods.join("CC/x.package"), b"ORIGINAL").unwrap();
+        let mut items = Vec::new();
+        for (sub, name, data) in [("a", "x.package", "v1"), ("b", "X.package", "v2")] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+            std::fs::write(d.join(sub).join(name), data).unwrap();
+            items.push(InstallItem { from: d.join(sub).join(name), folder: "CC".into(), name: name.into(), on_existing: OnExisting::Replace });
+        }
+        let r = install(&mods, &items, &d.join("bk")).unwrap();
+        assert_eq!(std::fs::read(mods.join("CC/x.package")).unwrap(), b"v1");
+        assert_eq!(std::fs::read(mods.join("CC/X (2).package")).unwrap(), b"v2");
+        assert_eq!(r.created, [r"CC\x.package", r"CC\X (2).package"]);
+        assert_eq!(r.replaced.len(), 1);
+        assert_eq!(std::fs::read(&r.replaced[0].1).unwrap(), b"ORIGINAL");
+        crate::edit::undo_change(&mods, &r.replaced, &r.created, &d.join("bk")).unwrap();
+        assert_eq!(std::fs::read(mods.join("CC/x.package")).unwrap(), b"ORIGINAL");
+        assert!(!mods.join("CC/X (2).package").exists());
     }
 
     #[test]

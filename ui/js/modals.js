@@ -2,8 +2,9 @@
 import {
   $, $$, TAURI, D, S, store, TU, APAR, APAR_DEFAULT, THUMB_SIZES, ACCENTS,
   fmt, esc, mergeSize, applyAppearance, saveAppearance, resolveTheme,
-  applyGuards, blocked, toast, undo, hooks,
+  applyGuards, blocked, toast, undo, hooks, history,
 } from "./state.js";
+import { pendingTop } from "./history.js";
 
 let lastFocus = null;
 
@@ -221,7 +222,7 @@ function palItems(q) {
     ["Juntar archivos", "Combinar varios .package en uno, paso a paso", "Ctrl+M", () => hooks.openWizard?.(), true],
     ["Instalar mods", "Soltá o elegí .zip, .rar, .7z, .package o .ts4script", "Ctrl+I", () => hooks.go?.("install")],
     ["Borrar localthumbcache.package", fmt(S.cacheSize), "", clearCache, true],
-    ["Deshacer", S.undo.length ? S.undo.at(-1).label : "Nada para deshacer", "Ctrl+Z", undo],
+    ["Deshacer", pendingTop(history.entries)?.label || "Nada para deshacer", "Ctrl+Z", undo],
     ["Volver a escanear Mods", "Lee de nuevo los archivos que cambiaron", "", () => hooks.boot?.(true)],
     ["Cambiar tema claro/oscuro", "", "", () => $("#themeBtn").click()],
   ];

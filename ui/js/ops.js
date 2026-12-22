@@ -2,7 +2,7 @@
 import {
   $, $$, TAURI, CAP, D, S, store, TYPE_NAMES,
   fmt, esc, midTrim, plural, meterClass, debounce, baseName, dirOf, isoDate, pkgName, touched,
-  itemThumb, pushUndo, toast, blocked, applyGuards, changed, hooks,
+  itemThumb, recorded, toast, blocked, applyGuards, changed, hooks,
 } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 
@@ -23,13 +23,9 @@ export function openRemove() {
     try {
       const r = await TAURI.core.invoke("remove_items", { p: m.p, roots: its.map(i => i.tgi) });
       closeModal(); S.sel.clear(); S.active = null; changed();
-      const what = `quitar ${plural(r.removedItems, "ítem", "ítems")} de ${m.name}`;
-      pushUndo(what, async () => {
-        try { await TAURI.core.invoke("undo_change", { restores: [[r.rel, r.backup]], created: [] }); S.cacheDirty = true; await hooks.refreshFiles?.(touched(r)); }
-        catch (e) { toast("No se pudo deshacer: " + e); }
-      });
+      const canUndo = await recorded();
       await hooks.refreshFiles?.(touched(r));
-      toast(r.sizeAfter ? `Se ${r.removedItems === 1 ? "quitó 1 ítem" : `quitaron ${r.removedItems} ítems`} de ${m.name}: ${fmt(r.sizeBefore - r.sizeAfter)} menos` : `${m.name} quedó vacío y salió de Mods`, { undo: true });
+      toast(r.sizeAfter ? `Se ${r.removedItems === 1 ? "quitó 1 ítem" : `quitaron ${r.removedItems} ítems`} de ${m.name}: ${fmt(r.sizeBefore - r.sizeAfter)} menos` : `${m.name} quedó vacío y salió de Mods`, { undo: canUndo });
     } catch (e) {
       if (document.contains(b)) { b.disabled = false; b.textContent = `Quitar ${n}`; }
       toast("No se pudo quitar: " + e);
@@ -149,15 +145,11 @@ async function wzNext() {
   try {
     const r = await TAURI.core.invoke("merge_files", { files, existing: WZ.mode === "existing" ? WZ.existing : null, folder: WZ.folder.split("/").slice(1).join("\\"), name: WZ.name, winners });
     WZ.busy = false; closeModal(); changed();
-    const what = `combinar ${plural(files.length, "archivo", "archivos")} en ${baseName(r.rel)}`;
-    pushUndo(what, async () => {
-      try { await TAURI.core.invoke("undo_change", { restores: r.moved, created: r.created }); S.cacheDirty = true; await hooks.refreshFiles?.(touched(r)); }
-      catch (e) { toast("No se pudo deshacer: " + e); }
-    });
+    const canUndo = await recorded();
     await hooks.refreshFiles?.(touched(r));
     const m = [...D.merges.values()].find(x => x.rel === r.rel);
     if (m) hooks.openMerge?.(m.id);
-    toast(`Listo: ${baseName(r.rel)} (${fmt(r.size)})${r.droppedDuplicates ? `, ${plural(r.droppedDuplicates, "copia repetida", "copias repetidas")} afuera` : ""}`, { undo: true });
+    toast(`Listo: ${baseName(r.rel)} (${fmt(r.size)})${r.droppedDuplicates ? `, ${plural(r.droppedDuplicates, "copia repetida", "copias repetidas")} afuera` : ""}`, { undo: canUndo });
   } catch (e) {
     WZ.busy = false;
     if (document.contains(b)) { b.disabled = false; b.textContent = `Combinar ${plural(files.length, "archivo", "archivos")}`; $("#wzBack").disabled = false; }
@@ -180,7 +172,7 @@ export function confirmResolveOne(c, keep) {
    <div class="modal-b">${losers.map(p => `<div class="pick" style="cursor:default"><span class="f">${esc(pkgName(p))}</span><span class="sz">${fmt(store.L.packages[p].size)}</span></div>`).join("")}
    <p class="muted" style="font-size:.94rem;margin-top:10px">Si un archivo queda vacío, sale de Mods. Los originales se guardan en <span class="mono">Modshelf_Backups</span>.</p></div>
    <div class="modal-f"><span class="muted" style="font-size:.9rem">Podés deshacerlo con Ctrl+Z.</span><div class="r"><button class="btn" data-close>Cancelar</button><button class="btn primary" data-write data-real id="rsOk">Conservar y quitar de ${plural(losers.length, "archivo", "archivos")}</button></div></div>`);
-  $("#rsOk").onclick = () => runResolve([{ conflict: confIndex(c), packages: c.packages, winner: keep }], `resolver conflicto en favor de ${pkgName(keep)}`, $("#rsOk"));
+  $("#rsOk").onclick = () => runResolve([{ conflict: confIndex(c), packages: c.packages, winner: keep }], $("#rsOk"));
 }
 export function confirmResolveMany(groups) {
   if (blocked()) return;
@@ -190,20 +182,17 @@ export function confirmResolveMany(groups) {
    <div class="modal-b" style="max-height:44vh">${groups.slice(0, 40).map(c => `<div class="pick" style="cursor:default"><span class="f">${esc(conflictTitle(c))}</span><span class="sz">se queda ${esc(midTrim(pkgName(newest(c)), 30))}</span></div>`).join("")}${groups.length > 40 ? `<p class="muted" style="font-size:.9rem">y ${groups.length - 40} más</p>` : ""}
    <p class="muted" style="font-size:.94rem;margin-top:10px">Los conflictos que involucran mods sueltos (tuning, animaciones, CC que pisa otro a propósito) no se tocan: revisalos de a uno. Puede tardar unos minutos con merges grandes.</p></div>
    <div class="modal-f"><span class="muted" style="font-size:.9rem">Podés deshacerlo con Ctrl+Z.</span><div class="r"><button class="btn" data-close>Cancelar</button><button class="btn primary" data-write data-real id="rsAll">Resolver ${groups.length}</button></div></div>`, { wide: true });
-  $("#rsAll").onclick = () => runResolve(groups.map(c => ({ conflict: confIndex(c), packages: c.packages, winner: newest(c) })), `resolver ${plural(groups.length, "conflicto", "conflictos")} entre merges`, $("#rsAll"));
+  $("#rsAll").onclick = () => runResolve(groups.map(c => ({ conflict: confIndex(c), packages: c.packages, winner: newest(c) })), $("#rsAll"));
 }
-async function runResolve(choices, what, btn) {
+async function runResolve(choices, btn) {
   if (store.RS_BUSY || blocked()) return;
   store.RS_BUSY = true; btn.disabled = true; const label = btn.textContent; btn.textContent = "Resolviendo…";
   try {
     const r = await TAURI.core.invoke("resolve_conflicts", { choices });
     store.RS_BUSY = false; closeModal(); changed();
-    pushUndo(what, async () => {
-      try { await TAURI.core.invoke("undo_change", { restores: r.moved, created: [] }); S.cacheDirty = true; await hooks.refreshFiles?.(touched(r)); }
-      catch (e) { toast("No se pudo deshacer: " + e); }
-    });
+    const canUndo = await recorded();
     await hooks.refreshFiles?.(touched(r));
-    toast(`Listo: ${r.removedItems ? plural(r.removedItems, "ítem repetido quitado", "ítems repetidos quitados") + ", " : ""}${plural(r.moved.length, "archivo reescrito", "archivos reescritos")}${r.emptied.length ? `, ${plural(r.emptied.length, "quedó vacío", "quedaron vacíos")}` : ""}`, { undo: true });
+    toast(`Listo: ${r.removedItems ? plural(r.removedItems, "ítem repetido quitado", "ítems repetidos quitados") + ", " : ""}${plural(r.moved.length, "archivo reescrito", "archivos reescritos")}${r.emptied.length ? `, ${plural(r.emptied.length, "quedó vacío", "quedaron vacíos")}` : ""}`, { undo: canUndo });
   } catch (e) {
     store.RS_BUSY = false;
     if (document.contains(btn)) { btn.disabled = false; btn.textContent = label; }
@@ -212,18 +201,15 @@ async function runResolve(choices, what, btn) {
 }
 
 /* ------------------------------ Mover y extraer ------------------------------ */
-async function runMove(m, its, args, what, btn) {
+async function runMove(m, its, args, btn) {
   if (blocked()) return;
   const label = btn.textContent; btn.disabled = true; btn.textContent = args.dest != null ? "Moviendo…" : "Extrayendo…"; store.RS_BUSY = true;
   try {
     const r = await TAURI.core.invoke("move_items", { p: m.p, roots: its.map(i => i.tgi), dest: args.dest ?? null, name: args.name ?? null });
     store.RS_BUSY = false; closeModal(); S.sel.clear(); S.active = null; changed();
-    pushUndo(what, async () => {
-      try { await TAURI.core.invoke("undo_change", { restores: r.moved, created: r.created }); S.cacheDirty = true; await hooks.refreshFiles?.(touched(r)); }
-      catch (e) { toast("No se pudo deshacer: " + e); }
-    });
+    const canUndo = await recorded();
     await hooks.refreshFiles?.(touched(r));
-    toast(`${plural(r.items, "ítem", "ítems")} ${args.dest != null ? "movido" + (r.items === 1 ? "" : "s") + " a" : "extraído" + (r.items === 1 ? "" : "s") + " en"} ${baseName(r.destRel)}${r.alreadyThere ? ` (${plural(r.alreadyThere, "recurso ya estaba", "recursos ya estaban")})` : ""}${r.sourceEmptied ? `. ${m.name} quedó vacío y salió de Mods` : ""}`, { undo: true });
+    toast(`${plural(r.items, "ítem", "ítems")} ${args.dest != null ? "movido" + (r.items === 1 ? "" : "s") + " a" : "extraído" + (r.items === 1 ? "" : "s") + " en"} ${baseName(r.destRel)}${r.alreadyThere ? ` (${plural(r.alreadyThere, "recurso ya estaba", "recursos ya estaban")})` : ""}${r.sourceEmptied ? `. ${m.name} quedó vacío y salió de Mods` : ""}`, { undo: canUndo });
   } catch (e) {
     store.RS_BUSY = false;
     if (document.contains(btn)) { btn.disabled = false; btn.textContent = label; }
@@ -244,7 +230,7 @@ export function openMove(ids = hooks.selectedIds?.() || [], from = S.loc.id, to 
   if (to) $(`#mvList input[value="${to}"]`)?.scrollIntoView({ block: "center" });
   $("#mvQ").oninput = debounce(e => { const q = e.target.value.toLowerCase(); $$("#mvList .pick").forEach(p => p.style.display = p.dataset.n.includes(q) ? "" : "none"); }, 120);
   $$("#mvList input").forEach(r => r.onchange = () => { $("#mvOk").dataset.off = "0"; applyGuards($("#modal")); });
-  $("#mvOk").onclick = () => { const dest = D.merges.get($("#mvList input:checked")?.value); if (!dest) return; runMove(m, its, { dest: dest.p }, `mover ${plural(its.length, "ítem", "ítems")} a ${dest.name}`, $("#mvOk")); };
+  $("#mvOk").onclick = () => { const dest = D.merges.get($("#mvList input:checked")?.value); if (!dest) return; runMove(m, its, { dest: dest.p }, $("#mvOk")); };
 }
 export function openExtract() {
   if (blocked()) return;
@@ -259,7 +245,7 @@ export function openExtract() {
   $("#exOk").onclick = () => {
     const n = $("#exName").value.trim();
     if (!n) { toast("Poné un nombre para el archivo nuevo."); return; }
-    runMove(m, its, { name: n }, `extraer ${plural(its.length, "ítem", "ítems")} de ${m.name}`, $("#exOk"));
+    runMove(m, its, { name: n }, $("#exOk"));
   };
 }
 

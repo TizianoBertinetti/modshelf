@@ -22,7 +22,10 @@ pub enum AppError {
 
 impl Serialize for AppError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+        // Todo error que llega a la interfaz pasa por acá: queda también en el registro local.
+        let text = self.to_string();
+        crate::log::error(&text);
+        serializer.serialize_str(&text)
     }
 }
 

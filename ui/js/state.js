@@ -1,4 +1,6 @@
 /* ============================== Estado, utilidades y helpers compartidos ============================== */
+import { createHistory, pendingTop } from "./history.js";
+
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -77,7 +79,7 @@ export const CT = { tab: 2, q: "", cls: "", cat: "", onlyDl: false, mods: [], to
 export const V = { list: [], cols: 1, rowH: 200, rows: 0, gap: 12, head: 30 };
 
 export const APAR_KEY = "modshelf-apariencia";
-export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home", notifyDl: true, preThumbs: true, lang: "es" };
+export const APAR_DEFAULT = { theme: "light", accent: "shu", textScale: 100, density: "comfortable", thumbSize: "md", titleFont: "century", reduceMotion: false, ui: "simple", libBy: "type", startView: "home", notifyDl: true, preThumbs: true, lang: "es", updateCheck: true };
 export const THUMB_SIZES = { sm: 120, md: 150, lg: 210 };
 export const isSimple = () => APAR.ui !== "advanced";
 export const ACCENTS = [
@@ -91,7 +93,7 @@ export const ACCENTS = [
 export const APAR = { ...APAR_DEFAULT, ...(window.__APAR_INIT || {}) };
 
 export const S = {
-  view: APAR.startView || "home", gameOpen: false, cacheDirty: false, cacheSize: 0, undo: [], log: [],
+  view: APAR.startView || "home", gameOpen: false, cacheDirty: false, cacheSize: 0, update: null,
   libBy: APAR.libBy === "folder" ? "folder" : "type",
   loc: APAR.libBy === "folder" ? { type: "folder", path: "Mods" } : { type: "cat", cat: "*cas" }, sel: new Set(), anchor: null, active: null,
   f: { q: "", cat: "", creator: "", age: "", seg: null, conf: false, tray: "", weight: "" },
@@ -292,24 +294,16 @@ export function reveal(rel) {
 }
 
 /* ------------------------------ Deshacer, toasts y guardas ------------------------------ */
-export function pushUndo(label, fn) {
-  const entry = { label, fn };
-  S.undo.push(entry);
-  if (S.undo.length > 20) S.undo.shift();
-  S.log.unshift({ label, t: new Date() });
-  S.log.length = Math.min(S.log.length, 12);
-  hooks.refreshChrome?.();
-  return entry;
-}
-export function undo() {
-  if (!S.undo.length) { toast("No hay nada para deshacer"); return; }
-  if (blocked()) return;
-  const u = S.undo.pop();
-  u.fn();
-  S.log.unshift({ label: `deshacer: ${u.label}`, t: new Date() });
-  hooks.refreshAll?.();
-  toast(`Deshecho: ${u.label}`);
-}
+export const history = createHistory({
+  invoke: (cmd, args) => TAURI.core.invoke(cmd, args),
+  blocked: () => blocked(),
+  toast: msg => toast(msg),
+  showLibrary: lib => { S.cacheDirty = true; hooks.showLibrary?.(lib); },
+  onChange: () => { hooks.refreshChrome?.(); if (S.view === "hist") hooks.renderView?.(); },
+  confirm: (entry, check) => hooks.confirmUndo?.(entry, check),
+});
+export const recorded = () => history.recorded();
+export const undo = () => history.undo();
 export function toast(msg, opts = {}) {
   const el = document.createElement("div");
   el.className = "toast";
@@ -324,12 +318,12 @@ export function toast(msg, opts = {}) {
     el.appendChild(b);
   }
   if (opts.undo) {
-    const entry = S.undo.at(-1);
+    const entry = pendingTop(history.entries);
     const b = document.createElement("button");
     b.className = "btn sm";
     b.textContent = "Deshacer";
     b.onclick = () => {
-      if (S.undo.at(-1) !== entry) { toast("Hiciste otros cambios después: deshacelos en orden con Ctrl+Z."); return; }
+      if (pendingTop(history.entries)?.id !== entry?.id) { toast("Hiciste otros cambios después: deshacelos en orden con Ctrl+Z."); return; }
       if (S.gameOpen) { blocked(); return; }
       el.remove();
       undo();

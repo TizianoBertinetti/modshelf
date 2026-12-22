@@ -2,8 +2,9 @@
 import {
   $, $$, TAURI, D, S, store, APAR,
   fmt, esc, plural, fileCount, modsTotal, applyAppearance, saveAppearance,
-  toast, undo, reveal, applyGuards, hooks, pushUndo, blocked, changed,
+  toast, undo, reveal, applyGuards, hooks, history, recorded, blocked, changed,
 } from "./state.js";
+import { pendingTop } from "./history.js";
 import { openDisabled, openProfiles, openDuplicates, openBisect, openNoMesh } from "./mods.js";
 import { appearanceHTML, wireSettingsAppearance, settingsThumbsHTML, wireSettingsThumbs, SET, clearCache, openModal, closeModal } from "./modals.js";
 
@@ -82,20 +83,81 @@ export function renderToolsPage() {
 
 /* ------------------------------ Historial ------------------------------ */
 export function renderHistory() {
-  const hm = t => t.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
-  const last = S.undo.at(-1), back = simsDir() ? simsDir() + "\\Modshelf_Backups" : "Modshelf_Backups";
-  const rows = S.log.map((e, i) => {
-    const isUndo = e.label.startsWith("deshacer: ");
-    const canUndo = i === 0 && last && !isUndo && last.label === e.label;
-    return `<div class="hrow"><span class="mono muted">${hm(e.t)}</span><span class="hl">${isUndo ? `<span class="tag">Deshecho</span> ${esc(e.label.slice(10))}` : esc(e.label)}</span>${canUndo ? '<button class="btn sm" data-write data-real id="hUndo">Deshacer</button>' : "<span></span>"}</div>`;
+  const when = secs => {
+    const t = new Date(secs * 1000), hm = t.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+    return t.toDateString() === new Date().toDateString() ? hm : `${t.toLocaleDateString("es", { day: "2-digit", month: "2-digit" })} ${hm}`;
+  };
+  const top = pendingTop(history.entries), back = simsDir() ? simsDir() + "\\Modshelf_Backups" : "Modshelf_Backups";
+  const rows = history.entries.map(e => {
+    const isTop = e === top, stuck = isTop && (!e.available || history.failedId === e.id);
+    const actions = isTop ? `<span class="f-act">${stuck ? '<button class="btn sm ghost" id="hDrop">Quitar de la lista</button>' : ""}${e.available ? `<button class="btn sm" data-write data-real id="hUndo" data-off="${history.busy ? 1 : 0}">${history.busy ? "Deshaciendo…" : "Deshacer"}</button>` : ""}</span>` : "<span></span>";
+    return `<div class="hrow"><span class="mono muted">${when(e.time)}</span><span class="hl">${e.undone ? '<span class="tag">Deshecho</span> ' : ""}${esc(e.label)}${!e.available ? ' <span class="tag amber">Sus copias ya no están</span>' : ""}</span>${actions}</div>`;
   }).join("");
   $("#view").innerHTML = `<div class="page"><div class="page-head"><h1>Historial</h1>
-    <p class="sub">Los cambios de esta sesión, del más nuevo al más viejo. Se deshacen en orden, empezando por el último.</p></div>
+    <p class="sub">Los cambios en esta carpeta Mods, del más nuevo al más viejo. Se guardan al cerrar Modshelf y se deshacen en orden, empezando por el último.</p></div>
     <section class="panel">${rows || '<div class="empty" style="padding:36px"><h3>Todavía no hiciste cambios</h3><p>Cuando juntes, muevas o quites algo, aparece acá con su botón para deshacer.</p></div>'}</section>
-    <section class="panel note-panel"><div class="np-ico" aria-hidden="true"></div><div><b>Nada se borra del todo.</b> Cada cambio guarda los archivos originales en
-    <span class="mono path">${esc(back)}</span>, fuera de Mods para que el juego no los cargue. La lista de arriba se vacía al cerrar Modshelf, pero las copias quedan guardadas.</div></section></div>`;
-  const u = $("#hUndo"); if (u) u.onclick = () => { undo(); renderHistory(); };
+    <section class="panel note-panel"><div class="np-ico" aria-hidden="true"></div><div><b>Las copias quedan hasta que las borres.</b> Cada cambio que reescribe o saca un archivo guarda el original en
+    <span class="mono path">${esc(back)}</span>, fuera de Mods para que el juego no los cargue. Desde Ajustes ves cuánto ocupan.</div></section></div>`;
+  const u = $("#hUndo"); if (u) u.onclick = () => undo();
+  const d = $("#hDrop"); if (d) d.onclick = () => confirmDrop(top);
   applyGuards($("#view"));
+}
+
+function confirmDrop(entry) {
+  openModal(`<div class="modal-h"><h2>¿Quitar este cambio de la lista?</h2></div><div class="modal-b">
+    <p>${esc(entry.label)}</p><p class="muted">No se toca ningún archivo: solo deja de ofrecerse deshacerlo, y vas a poder deshacer los cambios anteriores.</p></div>
+    <div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="dropOk">Quitar de la lista</button></div>`);
+  $("#dropOk").onclick = async () => { closeModal(); await history.discard(entry.id); };
+}
+
+/** Antes de deshacer algo de otra sesión o cuyos archivos cambiaron por fuera. */
+export function confirmUndo(entry, check) {
+  const date = new Date(entry.time * 1000).toLocaleDateString("es", { day: "2-digit", month: "2-digit", year: "numeric" });
+  openModal(`<div class="modal-h"><h2>¿Deshacer este cambio?</h2></div><div class="modal-b">
+    <p>${esc(entry.label)}</p>
+    ${check.previousSession ? `<p>Es de una sesión anterior, del ${date}.</p>` : ""}
+    ${check.changed ? `<p>${plural(check.changed, "archivo cambió", "archivos cambiaron")} desde ese cambio. Al deshacer vuelve la versión de antes.</p>` : ""}
+    <p class="muted">Los archivos que se reemplacen quedan guardados en Modshelf_Backups, en una carpeta con la fecha de hoy.</p></div>
+    <div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn primary" data-write data-real id="undoOk">Deshacer</button></div>`);
+  $("#undoOk").onclick = () => { closeModal(); history.undo(entry.id); };
+}
+
+/* ------------------------------ Copias de seguridad ------------------------------ */
+async function showBackups() {
+  const el = $("#bkInfo");
+  if (!el || !TAURI) return;
+  let u;
+  try { u = await TAURI.core.invoke("backups_info"); } catch (e) { el.textContent = String(e); return; }
+  el.textContent = u.sets ? `Las copias ocupan ${fmt(u.bytes)} (${plural(u.sets, "cambio", "cambios")}).` : "Todavía no hay copias guardadas.";
+  $$("[data-clean]").forEach(b => { b.dataset.off = u.sets ? "0" : "1"; b.onclick = () => confirmClean(+b.dataset.clean, u); });
+  applyGuards($("#s-seg"));
+}
+
+function confirmClean(days, total) {
+  if (blocked()) return;
+  openModal(`<div class="modal-h"><h2>${days ? `¿Borrar las copias de más de ${days} días?` : "¿Borrar todas las copias?"}</h2></div><div class="modal-b">
+    <p>${days ? `Se borran para siempre las copias anteriores a ${days} días.` : `Se borran para siempre todas las copias (${fmt(total.bytes)}).`}</p>
+    <p>Los cambios que dependían de ellas ya no se van a poder deshacer.</p>
+    <p class="muted">Ojo: si sacaste o reemplazaste un archivo, la copia puede ser el único original que te queda. Tus archivos de Mods no se tocan.</p></div>
+    <div class="modal-f"><button class="btn" data-close>Cancelar</button><button class="btn danger" data-write data-real id="cleanOk">Borrar copias</button></div>`);
+  $("#cleanOk").onclick = async () => {
+    const b = $("#cleanOk"); b.disabled = true; b.textContent = "Borrando…";
+    try {
+      const r = await TAURI.core.invoke("backups_clean", { olderThanDays: days });
+      toast(r.sets ? `Se liberaron ${fmt(r.bytes)}` : "No había copias tan viejas para borrar");
+    } catch (e) { toast("No se pudieron borrar las copias: " + e); }
+    closeModal();
+    await history.refresh();
+    showBackups();
+  };
+}
+
+async function copyDiagnostics() {
+  try {
+    const text = await TAURI.core.invoke("diagnostics", { lang: APAR.lang || "es" });
+    await navigator.clipboard.writeText(text);
+    toast("Diagnóstico copiado: pegalo en tu reporte");
+  } catch (e) { toast("No se pudo copiar el diagnóstico: " + e); }
 }
 
 /* ------------------------------ Ajustes ------------------------------ */
@@ -139,7 +201,9 @@ function settingsHTML(sys) {
 
    <section class="panel set-sec" id="s-seg" aria-label="Seguridad y copias"><div class="panel-h">Seguridad y copias</div><div class="set-body">
      <div class="folder"><div class="f-h"><b>Copias de seguridad</b></div>${pathBox(sims ? sims + "\\Modshelf_Backups" : "Modshelf_Backups")}
-      <div class="set-hint">Antes de cambiar un archivo, Modshelf guarda el original acá, fuera de Mods para que el juego no lo cargue. Desde el Historial deshacés cualquier cambio de la sesión.</div></div>
+      <div class="set-hint">Antes de cambiar un archivo, Modshelf guarda el original acá, fuera de Mods para que el juego no lo cargue. Desde el Historial deshacés los cambios, también después de cerrar la app.</div>
+      <div class="set-hint" id="bkInfo" aria-live="polite">Calculando cuánto ocupan…</div>
+      <div class="f-act"><button class="btn sm" data-clean="30" data-write data-real data-off="1">Borrar las de más de 30 días…</button><button class="btn sm ghost" data-clean="0" data-write data-real data-off="1">Borrar todas…</button></div></div>
      <div class="set-row"><div class="set-lbl">Con el juego abierto</div><div class="set-hint" style="margin:0">Los cambios quedan en pausa hasta que cierres Los Sims 4: tocar archivos con el juego abierto puede romper la partida.</div></div>
    </div></section>
 
@@ -153,6 +217,8 @@ function settingsHTML(sys) {
    <section class="panel set-sec" id="s-about" aria-label="Acerca de"><div class="panel-h">Acerca de</div><div class="set-body">
      <div class="set-row"><div class="set-lbl">Modshelf</div><div><span id="stVer">—</span> · Licencia MIT</div></div>
      <div class="set-row"><div class="set-lbl">Actualizaciones</div><div class="f-act"><button class="btn sm" id="stUpd">Buscar actualizaciones</button><span class="muted" id="stUpdMsg" aria-live="polite"></span></div></div>
+     <div class="set-row"><span class="set-lbl">Al abrir</span><div><label class="org-opt"><input type="checkbox" id="stUpdAuto" ${APAR.updateCheck !== false ? "checked" : ""}> Avisarme si hay una versión nueva de Modshelf</label><p class="set-hint">Consulta la última Release en GitHub. No manda datos tuyos.</p></div></div>
+     <div class="set-row"><div class="set-lbl">¿Algo falló?</div><div><button class="btn sm" id="stDiag">Copiar diagnóstico</button><p class="set-hint">Versión, datos generales y últimos errores, sin rutas de tu PC ni tu nombre. Puede nombrar archivos de Mods: revisalo antes de pegarlo en un reporte en github.com/TizianoBertinetti/modshelf/issues.</p></div></div>
      <div class="set-row"><div class="set-lbl">Atajos de teclado</div><div><button class="btn sm" id="stKeys">Ver atajos</button></div></div>
    </div></section>
   </div></div></div>`;
@@ -190,6 +256,9 @@ function wireSettings() {
   const auto = $("#stAutoMods"); if (auto) auto.onclick = () => setModsDir(null);
   $("#stKeys").onclick = () => hooks.openHelp?.();
   $("#stUpd").onclick = checkUpdate;
+  $("#stUpdAuto").onchange = e => { APAR.updateCheck = e.target.checked; saveAppearance(); };
+  $("#stDiag").onclick = copyDiagnostics;
+  showBackups();
   $$("[data-copy]", root).forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Ruta copiada"), () => toast("No se pudo copiar")));
   if (TAURI?.app?.getVersion) TAURI.app.getVersion().then(v => { const el = $("#stVer"); if (el) el.textContent = "Versión " + v; }).catch(() => {});
   // Índice lateral: lleva a cada sección y marca en cuál estás.
@@ -278,13 +347,9 @@ async function orgApply() {
   try {
     const r = await TAURI.core.invoke("apply_organize");
     ORG.busy = false; closeModal(); changed();
-    const what = `ordenar ${plural(r.moves.length, "archivo", "archivos")} en carpetas`;
-    pushUndo(what, async () => {
-      try { hooks.showLibrary?.(await TAURI.core.invoke("undo_organize", { moves: r.moves })); S.cacheDirty = true; }
-      catch (e) { toast("No se pudo deshacer: " + e); }
-    });
+    const canUndo = await recorded();
     hooks.showLibrary?.(r.library);
-    toast(`Listo: ${plural(r.moves.length, "archivo ordenado", "archivos ordenados")} en carpetas`, { undo: true });
+    toast(`Listo: ${plural(r.moves.length, "archivo ordenado", "archivos ordenados")} en carpetas`, { undo: canUndo });
   } catch (e) {
     ORG.busy = false;
     toast("No se pudo ordenar: " + e);
@@ -317,24 +382,27 @@ function welShow() {
 }
 
 /* ------------------------------ Actualizaciones de Modshelf ------------------------------ */
+export function showUpdate(u) {
+  openModal(`<div class="modal-h"><h2>Hay una versión nueva de Modshelf</h2></div><div class="modal-b">
+    <p>Tenés la <b>${esc(u.current)}</b> y está disponible la <b>${esc(u.version)}</b>.</p>
+    ${u.notes ? `<div class="ff-box">${esc(u.notes).replace(/\n/g, "<br>")}</div>` : ""}
+    <p class="muted">Se baja, se instala y Modshelf se vuelve a abrir solo. Tus mods, ajustes y copias de seguridad no se tocan.</p></div>
+    <div class="modal-f"><button class="btn" data-close>Más tarde</button><button class="btn primary" id="updGo">Actualizar ahora</button></div>`);
+  $("#updGo").onclick = async () => {
+    $("#updGo").disabled = true; $("#updGo").textContent = "Bajando…";
+    try { await TAURI.core.invoke("install_update"); }
+    catch (e) { toast(String(e)); $("#updGo").disabled = false; $("#updGo").textContent = "Reintentar"; }
+  };
+}
+
 async function checkUpdate() {
   const b = $("#stUpd"), msg = $("#stUpdMsg");
   if (!TAURI) return;
   b.disabled = true; msg.textContent = "Buscando…";
   try {
     const u = await TAURI.core.invoke("check_update");
-    if (!u.version) { msg.textContent = `Ya tenés la última versión (${u.current}).`; b.disabled = false; return; }
-    msg.textContent = "";
-    openModal(`<div class="modal-h"><h2>Hay una versión nueva de Modshelf</h2></div><div class="modal-b">
-      <p>Tenés la <b>${esc(u.current)}</b> y está disponible la <b>${esc(u.version)}</b>.</p>
-      ${u.notes ? `<div class="ff-box">${esc(u.notes).replace(/\n/g, "<br>")}</div>` : ""}
-      <p class="muted">Se baja, se instala y Modshelf se vuelve a abrir solo. Tus mods, ajustes y copias de seguridad no se tocan.</p></div>
-      <div class="modal-f"><button class="btn" data-close>Más tarde</button><button class="btn primary" id="updGo">Actualizar ahora</button></div>`);
-    $("#updGo").onclick = async () => {
-      $("#updGo").disabled = true; $("#updGo").textContent = "Bajando…";
-      try { await TAURI.core.invoke("install_update"); }
-      catch (e) { toast(String(e)); $("#updGo").disabled = false; $("#updGo").textContent = "Reintentar"; }
-    };
+    if (!u.version) msg.textContent = `Ya tenés la última versión (${u.current}).`;
+    else { msg.textContent = ""; showUpdate(u); }
   } catch (e) { msg.textContent = String(e); }
   b.disabled = false;
 }

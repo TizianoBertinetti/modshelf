@@ -35,6 +35,8 @@ pub struct AppState {
     pub thumb_job: Mutex<Option<Arc<AtomicBool>>>,
     /// Último orden sugerido para la carpeta Mods (se aplica tal cual).
     pub organize_plan: Mutex<Option<Vec<s4core::organize::Move>>>,
+    /// Turno para leer y escribir el historial en disco.
+    pub history: Mutex<()>,
 }
 
 #[derive(Serialize, serde::Deserialize, Default, Clone)]
@@ -195,7 +197,8 @@ fn move_old_data(old: &Path, new: &Path) {
     for e in entries.flatten() {
         let name = e.file_name();
         let lower = name.to_string_lossy().to_lowercase();
-        if lower == "modshelf.exe" || lower == "uninstall.exe" {
+        // El programa y lo que el instalador deja al lado (licencias).
+        if ["modshelf.exe", "uninstall.exe", "license.txt", "third-party-notices.txt"].contains(&lower.as_str()) {
             continue;
         }
         let _ = std::fs::rename(e.path(), new.join(&name));
@@ -247,20 +250,6 @@ pub fn parse_key(s: &str) -> Option<ResourceKey> {
         u64::from_str_radix(it.next()?, 16).ok()?,
     );
     it.next().is_none().then_some(k)
-}
-
-/// Verifica que `backup` exista como archivo real dentro de `root` (sin traversal ni symlinks).
-pub fn validate_backup_path(root: &Path, backup: &Path) -> AppResult<PathBuf> {
-    let root_canon = root
-        .canonicalize()
-        .map_err(|_| AppError::Message("Ruta no permitida".into()))?;
-    let backup_canon = backup
-        .canonicalize()
-        .map_err(|_| AppError::Message("Ruta no permitida".into()))?;
-    if !backup_canon.starts_with(&root_canon) || !backup_canon.is_file() {
-        return Err("Ruta no permitida".into());
-    }
-    Ok(backup_canon)
 }
 
 /// Verifica que un destino nuevo (o su ancestro existente más cercano) permanezca dentro de `mods`.
@@ -572,16 +561,19 @@ mod tests {
         let (old, new) = (base.join("viejo"), base.join("nuevo"));
         std::fs::create_dir_all(old.join("preparado")).unwrap();
         std::fs::create_dir_all(&new).unwrap();
-        for f in ["ajustes.json", "indice-1.bin", "modshelf.exe", "uninstall.exe"] {
+        let program = ["modshelf.exe", "uninstall.exe", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"];
+        for f in ["ajustes.json", "indice-1.bin"].into_iter().chain(program) {
             std::fs::write(old.join(f), f).unwrap();
         }
         super::move_old_data(&old, &new);
         assert!(new.join("ajustes.json").is_file() && new.join("indice-1.bin").is_file() && new.join("preparado").is_dir());
-        assert!(old.join("modshelf.exe").is_file() && old.join("uninstall.exe").is_file());
-        assert!(!new.join("modshelf.exe").exists());
+        for f in program {
+            assert!(old.join(f).is_file() && !new.join(f).exists(), "{f}");
+        }
         // Sin programa adentro, la carpeta vieja desaparece.
-        std::fs::remove_file(old.join("modshelf.exe")).unwrap();
-        std::fs::remove_file(old.join("uninstall.exe")).unwrap();
+        for f in program {
+            std::fs::remove_file(old.join(f)).unwrap();
+        }
         super::move_old_data(&old, &new);
         assert!(!old.exists());
         std::fs::remove_dir_all(&base).unwrap();
@@ -621,27 +613,6 @@ mod tests {
         assert_eq!(j.next(), Some(2));
         let rest: Vec<usize> = std::iter::from_fn(|| j.next()).collect();
         assert_eq!(rest, vec![1, 3, 5]);
-    }
-
-    #[test]
-    fn validate_backup_path_rejects_traversal_and_accepts_real_backup() {
-        let base = std::env::temp_dir().join("modshelf-validate-backup-test");
-        let _ = std::fs::remove_dir_all(&base);
-        let backups = base.join("Modshelf_Backups");
-        let nested = backups.join("2026-12-03_120000");
-        std::fs::create_dir_all(&nested).unwrap();
-        let ok = nested.join("ok.package");
-        let outside = base.join("outside.package");
-        std::fs::write(&ok, b"DBPF").unwrap();
-        std::fs::write(&outside, b"DBPF").unwrap();
-
-        assert!(validate_backup_path(&backups, &ok).is_ok());
-        // Lexical starts_with(&backups) sería true, pero canonicalize lo frena.
-        let traversal = backups.join("..").join("outside.package");
-        assert!(traversal.starts_with(&backups));
-        assert!(validate_backup_path(&backups, &traversal).is_err());
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

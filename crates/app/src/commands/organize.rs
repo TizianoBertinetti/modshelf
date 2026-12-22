@@ -60,38 +60,16 @@ pub async fn apply_organize(state: State<'_, AppState>) -> AppResult<OrganizeDon
         Ok(())
     })
     .await?;
+    super::history::record(
+        &state,
+        format!("ordenar {} en carpetas", super::plural(moves.len(), "archivo", "archivos")),
+        s4core::history::Action::Organize { moves: moves.clone() },
+    );
     let library = rename_in_library(&state, &moves)?;
     Ok(OrganizeDone { moves, library })
 }
 
-/// Devuelve los archivos a su lugar de antes.
-#[tauri::command]
-pub async fn undo_organize(state: State<'_, AppState>, moves: Vec<Move>) -> AppResult<LibraryDto> {
-    ensure_game_closed()?;
-    let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
-    for m in &moves {
-        let pkg = |r: &str| r.to_ascii_lowercase().ends_with(".package");
-        if !pkg(&m.from) || !pkg(&m.to) {
-            return Err("Ruta no permitida".into());
-        }
-        validate_target_in_mods(&mods, &m.from)?;
-        validate_target_in_mods(&mods, &m.to)?;
-    }
-    let mods2 = mods.clone();
-    let back = blocking(move || {
-        organize::undo(&mods2, &moves)?;
-        // Solo los que de verdad volvieron.
-        Ok(moves
-            .into_iter()
-            .filter(|m| mods2.join(&m.from).is_file())
-            .map(|m| Move { from: m.to, to: m.from })
-            .collect::<Vec<_>>())
-    })
-    .await?;
-    rename_in_library(&state, &back)
-}
-
-fn rename_in_library(state: &AppState, moves: &[Move]) -> AppResult<LibraryDto> {
+pub(crate) fn rename_in_library(state: &AppState, moves: &[Move]) -> AppResult<LibraryDto> {
     lock(&state.open)?.clear();
     let mut guard = lock(&state.library)?;
     let lib = guard.as_mut().ok_or("Todavía no se escaneó Mods")?;

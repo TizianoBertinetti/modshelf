@@ -1,5 +1,5 @@
 /* ============================== Activar / desactivar, perfiles y copias exactas ============================== */
-import { $, $$, TAURI, S, D, store, esc, fmt, plural, toast, pushUndo, blocked, changed, hooks, itemThumb } from "./state.js";
+import { $, $$, TAURI, S, D, store, esc, fmt, plural, toast, recorded, blocked, changed, hooks, itemThumb } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 
 const base = r => r.split("\\").pop();
@@ -10,14 +10,11 @@ const lib = lib => { hooks.showLibrary?.(lib); };
 export async function setEnabled(rels, on, label) {
   if (blocked() || !rels.length) return false;
   try {
-    lib(await TAURI.core.invoke("set_mods_enabled", { rels, on }));
+    const next = await TAURI.core.invoke("set_mods_enabled", { rels, on, label: label || null });
+    const canUndo = await recorded();
+    lib(next);
     changed();
-    const what = label || `${on ? "activar" : "desactivar"} ${rels.length === 1 ? base(rels[0]) : plural(rels.length, "archivo", "archivos")}`;
-    pushUndo(what, async () => {
-      try { lib(await TAURI.core.invoke("set_mods_enabled", { rels, on: !on })); }
-      catch (e) { toast("No se pudo deshacer: " + e); }
-    });
-    toast(on ? `Activado: ${rels.length === 1 ? base(rels[0]) : plural(rels.length, "archivo", "archivos")}` : `Desactivado: ${rels.length === 1 ? base(rels[0]) : plural(rels.length, "archivo", "archivos")}. El juego no lo va a cargar.`, { undo: true });
+    toast(on ? `Activado: ${rels.length === 1 ? base(rels[0]) : plural(rels.length, "archivo", "archivos")}` : `Desactivado: ${rels.length === 1 ? base(rels[0]) : plural(rels.length, "archivo", "archivos")}. El juego no lo va a cargar.`, { undo: canUndo });
     return true;
   } catch (e) { toast((on ? "No se pudo activar: " : "No se pudo desactivar: ") + e); return false; }
 }
@@ -69,16 +66,11 @@ export async function openProfiles() {
       b.disabled = true; b.textContent = "Cambiando…";
       try {
         const r = await TAURI.core.invoke("apply_profile", { name });
+        const canUndo = r.enabled.length || r.disabled.length ? await recorded() : false;
         lib(r.library); changed();
-        pushUndo(`usar el perfil ${name}`, async () => {
-          try {
-            if (r.disabled.length) lib(await TAURI.core.invoke("set_mods_enabled", { rels: r.disabled, on: true }));
-            if (r.enabled.length) lib(await TAURI.core.invoke("set_mods_enabled", { rels: r.enabled, on: false }));
-          } catch (e) { toast("No se pudo deshacer: " + e); }
-        });
         ps = await TAURI.core.invoke("list_profiles");
         draw();
-        toast(`Perfil «${name}»: ${plural(r.enabled.length, "activado", "activados")}, ${plural(r.disabled.length, "desactivado", "desactivados")}${r.missing ? ` (${plural(r.missing, "archivo ya no existe", "archivos ya no existen")})` : ""}`, { undo: true });
+        toast(`Perfil «${name}»: ${plural(r.enabled.length, "activado", "activados")}, ${plural(r.disabled.length, "desactivado", "desactivados")}${r.missing ? ` (${plural(r.missing, "archivo ya no existe", "archivos ya no existen")})` : ""}`, { undo: canUndo });
       } catch (e) { toast("No se pudo cambiar de perfil: " + e); draw(); }
     });
   };
@@ -104,12 +96,9 @@ export async function openDuplicates() {
     go.disabled = true; go.textContent = "Sacando…";
     try {
       const r = await TAURI.core.invoke("remove_exact_duplicates");
+      const canUndo = await recorded();
       closeModal(); lib(r.library); changed();
-      pushUndo(`sacar ${plural(r.moved.length, "copia exacta", "copias exactas")}`, async () => {
-        try { await TAURI.core.invoke("undo_change", { restores: r.moved, created: [] }); await hooks.refreshFiles?.(r.moved.map(m => m[0])); }
-        catch (e) { toast("No se pudo deshacer: " + e); }
-      });
-      toast(`Listo: ${plural(r.moved.length, "copia sacada", "copias sacadas")}`, { undo: true });
+      toast(`Listo: ${plural(r.moved.length, "copia sacada", "copias sacadas")}`, { undo: canUndo });
     } catch (e) { toast("No se pudo: " + e); go.disabled = false; go.textContent = "Reintentar"; }
   };
 }
@@ -243,23 +232,16 @@ export function openRandom(items) {
     $$(".modal button").forEach(b => b.disabled = true);
     const byFile = new Map();
     for (const it of cas) { const m = D.merges.get(it.merge); if (!m) continue; if (!byFile.has(m.p)) byFile.set(m.p, []); byFile.get(m.p).push(it.tgi); }
-    const done = [], fails = [];
-    let parts = 0;
-    for (const [p, roots] of byFile) {
-      try { const r = await TAURI.core.invoke("set_random", { p, roots, allow }); done.push(r); parts += r.changed; }
-      catch (e) { fails.push(String(e)); }
-    }
+    let r;
+    try { r = await TAURI.core.invoke("set_random", { groups: [...byFile].map(([p, roots]) => ({ p, roots })), allow }); }
+    catch (e) { closeModal(); toast("No se pudo: " + e); return; }
     closeModal();
-    if (done.length) {
+    if (r.rels.length) {
       changed();
-      const rels = done.map(r => r.rel);
-      pushUndo(`${allow ? "permitir" : "no usar"} en Sims al azar ${plural(cas.length, "prenda", "prendas")}`, async () => {
-        try { await TAURI.core.invoke("undo_change", { restores: done.map(r => [r.rel, r.backup]), created: [] }); await hooks.refreshFiles?.(rels); }
-        catch (e) { toast("No se pudo deshacer: " + e); }
-      });
-      await hooks.refreshFiles?.(rels);
-      toast(`${allow ? "El juego vuelve a usar" : "El juego ya no usa"} ${n} en Sims al azar (${plural(parts, "color", "colores")})${fails.length ? `. Algunas no se pudieron: ${fails[0]}` : ""}`, { undo: true });
-    } else toast("No se pudo: " + (fails[0] || "sin cambios"));
+      const canUndo = await recorded();
+      await hooks.refreshFiles?.(r.rels);
+      toast(`${allow ? "El juego vuelve a usar" : "El juego ya no usa"} ${n} en Sims al azar (${plural(r.changed, "color", "colores")})${r.failed.length ? `. Algunas no se pudieron: ${r.failed[0][1]}` : ""}`, { undo: canUndo });
+    } else toast("No se pudo: " + (r.failed[0]?.[1] || "sin cambios"));
   };
   $("#rndOff").onclick = () => go(false);
   $("#rndOn").onclick = () => go(true);

@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Modshelf",
-  "version": "0.1.0",
   "identifier": "ar.modshelf.desktop",
   "build": {
     "frontendDist": "../../ui"
@@ -33,6 +32,10 @@
     "category": "Utility",
     "shortDescription": "Organizador de mods y CC para Los Sims 4",
     "longDescription": "Indexa, ordena, combina e instala mods y CC de Los Sims 4 sin romper archivos.",
+    "resources": {
+      "../../LICENSE": "LICENSE.txt",
+      "../../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    },
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"
@@ -41,6 +44,7 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": [
+          "English",
           "Spanish"
         ],
         "displayLanguageSelector": false

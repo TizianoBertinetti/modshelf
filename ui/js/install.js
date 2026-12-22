@@ -1,7 +1,7 @@
 /* ============================== Instalar mods ============================== */
 import {
   $, $$, TAURI, D, S, store,
-  fmt, esc, plural, debounce, dirOf, touched, pushUndo, toast, blocked, applyGuards, changed, hooks,
+  fmt, esc, plural, debounce, dirOf, touched, recorded, toast, blocked, applyGuards, changed, hooks,
 } from "./state.js";
 import { openMerge, openFolder } from "./explorer.js";
 
@@ -76,18 +76,15 @@ async function doInstallReal() {
   try {
     const r = await TAURI.core.invoke("run_install", { choices });
     store.IN = null; changed();
-    const what = `instalar ${plural(r.created.length, "archivo", "archivos")}`;
-    pushUndo(what, async () => {
-      try { await TAURI.core.invoke("undo_change", { restores: r.moved, created: r.created }); S.cacheDirty = true; await hooks.refreshFiles?.(touched(r)); }
-      catch (e) { toast("No se pudo deshacer: " + e); }
-    });
+    // Si no se instaló nada (todo salteado) no hay cambio que anotar.
+    const canUndo = r.created.length || r.moved.length ? await recorded() : false;
     await hooks.refreshFiles?.(touched(r));
     const first = r.created[0];
     if (first) {
       const m = [...D.merges.values()].find(x => x.rel === first);
       if (m) openMerge(m.id); else openFolder(dirOf(first));
     } else hooks.go?.("explorer");
-    toast(`Listo: ${plural(r.created.length, "archivo instalado", "archivos instalados")} (${fmt(r.bytes)})${r.moved.length ? `, ${plural(r.moved.length, "actualizado", "actualizados")}` : ""}${r.skipped ? `, ${r.skipped} sin instalar` : ""}`, { undo: true });
+    toast(`Listo: ${plural(r.created.length, "archivo instalado", "archivos instalados")} (${fmt(r.bytes)})${r.moved.length ? `, ${plural(r.moved.length, "actualizado", "actualizados")}` : ""}${r.skipped ? `, ${r.skipped} sin instalar` : ""}`, { undo: canUndo });
   } catch (e) {
     IN.busy = false;
     if (document.contains(b)) { b.disabled = false; b.textContent = "Instalar"; }

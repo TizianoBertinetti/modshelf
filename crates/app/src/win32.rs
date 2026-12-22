@@ -186,6 +186,37 @@ pub fn disk_free(_dir: &Path) -> Option<u64> {
     None
 }
 
+/// Número de compilación de Windows (para el diagnóstico), del registro.
+#[cfg(windows)]
+pub fn windows_build() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let name = wide("CurrentBuildNumber");
+    let mut buf = [0u16; 32];
+    let mut bytes = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: cadenas terminadas en 0 y `bytes` con el tamaño real de `buf`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (status == 0).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+#[cfg(not(windows))]
+pub fn windows_build() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_game_running;

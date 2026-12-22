@@ -8,6 +8,8 @@ use s4core::ItemKind;
 use serde::Serialize;
 use tauri::State;
 
+use super::history::record_restore;
+use super::plural;
 use crate::error::{blocking, lock, AppResult};
 use crate::state::{backup_root, ensure_game_closed, file_stem_clean, AppState};
 
@@ -276,6 +278,12 @@ pub async fn run_install(
     let backups = backup_root(&state)?;
     lock(&state.open)?.clear();
     let r = blocking(move || Ok(s4core::install::install(&mods, &items, &backups)?)).await?;
+    record_restore(
+        &state,
+        format!("instalar {}", plural(r.created.len(), "archivo", "archivos")),
+        &r.replaced,
+        &r.created,
+    );
     discard_install(state);
     Ok(InstallDto {
         created: r.created,

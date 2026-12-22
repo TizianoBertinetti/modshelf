@@ -4,9 +4,11 @@
 //! El índice de cada archivo se guarda en una caché en disco; un archivo solo se vuelve
 //! a leer si cambió su tamaño o su fecha.
 
+pub mod backups;
 pub mod bisect;
 pub mod disable;
 pub mod edit;
+pub mod history;
 pub mod install;
 mod index;
 pub mod names;

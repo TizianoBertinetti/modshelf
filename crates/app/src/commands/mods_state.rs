@@ -4,9 +4,12 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use s4core::history::{Action, Toggle};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use super::history::{record, record_restore};
+use super::{base_name, plural};
 use crate::dto::{to_dto, LibraryDto};
 use crate::error::{blocking, lock, AppError, AppResult};
 use crate::state::{
@@ -34,7 +37,7 @@ fn check_rels(root: &std::path::Path, rels: &[String]) -> AppResult<()> {
 }
 
 /// Vuelve a leer esos archivos en la biblioteca (los que ya no están se sacan).
-fn refresh(state: &AppState, rels: &[String]) -> AppResult<LibraryDto> {
+pub(crate) fn refresh(state: &AppState, rels: &[String]) -> AppResult<LibraryDto> {
     lock(&state.open)?.clear();
     let mut guard = lock(&state.library)?;
     let lib = guard.as_mut().ok_or("Todavía no se escaneó Mods")?;
@@ -70,7 +73,12 @@ pub async fn list_disabled(state: State<'_, AppState>) -> AppResult<Vec<Disabled
 
 /// Desactiva (`on = false`) o activa (`on = true`) estos archivos.
 #[tauri::command]
-pub async fn set_mods_enabled(state: State<'_, AppState>, rels: Vec<String>, on: bool) -> AppResult<LibraryDto> {
+pub async fn set_mods_enabled(
+    state: State<'_, AppState>,
+    rels: Vec<String>,
+    on: bool,
+    label: Option<String>,
+) -> AppResult<LibraryDto> {
     ensure_game_closed()?;
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
     let off = off_root(&state)?;
@@ -86,6 +94,14 @@ pub async fn set_mods_enabled(state: State<'_, AppState>, rels: Vec<String>, on:
         Ok(())
     })
     .await?;
+    let label = label.map(|l| l.chars().take(120).collect::<String>()).unwrap_or_else(|| {
+        let what = match rels.as_slice() {
+            [one] => base_name(one).to_string(),
+            many => plural(many.len(), "archivo", "archivos"),
+        };
+        format!("{} {what}", if on { "activar" } else { "desactivar" })
+    });
+    record(&state, label, Action::Enabled { steps: vec![Toggle { rels: rels.clone(), on: !on }] });
     refresh(&state, &rels)
 }
 
@@ -225,6 +241,15 @@ pub async fn apply_profile(state: State<'_, AppState>, name: String) -> AppResul
         Ok(())
     })
     .await?;
+    // Deshacer: primero se reactiva lo que el perfil desactivó y después lo contrario.
+    let steps: Vec<Toggle> = [(&disable, true), (&enable, false)]
+        .into_iter()
+        .filter(|(rels, _)| !rels.is_empty())
+        .map(|(rels, on)| Toggle { rels: rels.clone(), on })
+        .collect();
+    if !steps.is_empty() {
+        record(&state, format!("usar el perfil {name}"), Action::Enabled { steps });
+    }
     ps.active = Some(name);
     save_profiles(&state, &ps)?;
     let all: Vec<String> = enable.iter().chain(&disable).cloned().collect();
@@ -270,6 +295,8 @@ pub async fn remove_exact_duplicates(state: State<'_, AppState>) -> AppResult<Du
         Ok(s4core::edit::backup_files(&mods, &extra, &backups)?)
     })
     .await?;
+    let label = format!("sacar {}", plural(moved.len(), "copia exacta", "copias exactas"));
+    record_restore(&state, label, &moved, &[]);
     let rels: Vec<String> = moved.iter().map(|(r, _)| r.clone()).collect();
     let library = refresh(&state, &rels)?;
     Ok(DupRemoval {

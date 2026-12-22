@@ -2,7 +2,7 @@
 import {
   $, $$, TAURI, D, S, store, TRUSE, TS, TU,
   fmt, esc, plural, isoDate, trayUrl, trayMask, mergeSize, itemThumb, linkTray,
-  pushUndo, toast, blocked, applyGuards, changed, hooks,
+  recorded, toast, blocked, applyGuards, changed, hooks,
 } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 import { openMerge } from "./explorer.js";
@@ -276,16 +276,12 @@ async function runBulkRemoveUnused(groups, totalItems) {
       const removedItems = done.reduce((a, r) => a + (r.removedItems || 0), 0);
       const freed = done.reduce((a, r) => a + Math.max(0, (r.sizeBefore || 0) - (r.sizeAfter || 0)), 0);
       const emptied = done.filter(r => !r.sizeAfter).length;
-      const rels = done.map(r => r.rel), restores = done.map(r => [r.rel, r.backup]);
+      const rels = done.map(r => r.rel);
       changed();
-      const what = `quitar ${plural(removedItems, "ítem", "ítems")} sin usar de ${plural(done.length, "archivo", "archivos")}`;
-      pushUndo(what, async () => {
-        try { await TAURI.core.invoke("undo_change", { restores, created: [] }); S.cacheDirty = true; await hooks.refreshFiles?.(rels); }
-        catch (e) { toast("No se pudo deshacer: " + e); }
-      });
+      const canUndo = await recorded();
       if (!failed.length) closeModal();
       await hooks.refreshFiles?.(rels);
-      toast(`Se ${removedItems === 1 ? "quitó 1 ítem" : `quitaron ${removedItems.toLocaleString("es")} ítems`} de ${plural(done.length, "archivo", "archivos")}: ${fmt(freed)} liberados${emptied ? ` (${plural(emptied, "archivo quedó vacío", "archivos quedaron vacíos")})` : ""}`, { undo: true });
+      toast(`Se ${removedItems === 1 ? "quitó 1 ítem" : `quitaron ${removedItems.toLocaleString("es")} ítems`} de ${plural(done.length, "archivo", "archivos")}: ${fmt(freed)} liberados${emptied ? ` (${plural(emptied, "archivo quedó vacío", "archivos quedaron vacíos")})` : ""}`, { undo: canUndo });
     }
     if (failed.length) {
       openModal(`<div class="modal-h">

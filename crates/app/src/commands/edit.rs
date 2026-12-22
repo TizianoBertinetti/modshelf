@@ -8,12 +8,14 @@ use serde::Serialize;
 use tauri::{Emitter, State};
 
 use crate::dto::type_tag;
+use super::history::record_restore;
+use super::{base_name, plural};
 use crate::error::{blocking, lock, AppResult};
 use crate::state::{
     backup_root, clean_file_name, ensure_game_closed, package_paths, parse_key, sims_dir,
-    validate_backup_path, validate_target_in_mods, AppState,
+    validate_target_in_mods, AppState,
 };
-use crate::win32;
+use crate::{log, win32};
 
 /// Si Los Sims 4 está abierto (mientras tanto no se escribe nada).
 #[tauri::command]
@@ -76,6 +78,12 @@ pub async fn remove_items(
     let (r, rel) =
         blocking(move || Ok((s4core::edit::remove_items(&path, &rel, &keys, &backups)?, rel)))
             .await?;
+    record_restore(
+        &state,
+        format!("quitar {} de {}", plural(r.removed_items, "ítem", "ítems"), base_name(&rel)),
+        &[(rel.clone(), r.backup.clone())],
+        &[],
+    );
     Ok(RemovalDto {
         rel,
         removed_items: r.removed_items,
@@ -90,33 +98,65 @@ pub async fn remove_items(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RandomDto {
-    pub rel: String,
+    /// Archivos que cambiaron.
+    pub rels: Vec<String>,
+    /// Partes (colores) que cambiaron en total.
     pub changed: usize,
-    pub backup: String,
+    /// (archivo, error) de los que quedaron como estaban.
+    pub failed: Vec<(String, String)>,
 }
 
-/// Permite o impide usar estas prendas en Sims al azar. `roots`: claves de sus CASP.
+/// Permite o impide usar estas prendas en Sims al azar. Cada grupo: un archivo y las claves de
+/// sus CASP. Si un archivo falla, se sigue con los demás; queda un solo cambio en el historial.
 #[tauri::command]
-pub async fn set_random(state: State<'_, AppState>, p: usize, roots: Vec<String>, allow: bool) -> AppResult<RandomDto> {
+pub async fn set_random(state: State<'_, AppState>, groups: Vec<RemoveGroup>, allow: bool) -> AppResult<RandomDto> {
     ensure_game_closed()?;
-    let keys: Vec<ResourceKey> = roots
-        .iter()
-        .map(|r| parse_key(r).ok_or_else(|| format!("Clave inválida: {r}").into()))
-        .collect::<AppResult<_>>()?;
-    if keys.is_empty() {
-        return Err("No elegiste ninguna prenda.".into());
-    }
-    let (path, rel) = {
+    let mut jobs = Vec::new();
+    {
         let lib = lock(&state.library)?;
         let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
-        let f = lib.packages.get(p).ok_or("Archivo desconocido")?;
-        (lib.root.join(&f.rel), f.rel.clone())
-    };
+        for g in groups {
+            let keys: Vec<ResourceKey> = g
+                .roots
+                .iter()
+                .map(|r| parse_key(r).ok_or_else(|| format!("Clave inválida: {r}").into()))
+                .collect::<AppResult<_>>()?;
+            let f = lib.packages.get(g.p).ok_or("Archivo desconocido")?;
+            if !keys.is_empty() {
+                jobs.push((lib.root.join(&f.rel), f.rel.clone(), keys));
+            }
+        }
+    }
+    if jobs.is_empty() {
+        return Err("No elegiste ninguna prenda.".into());
+    }
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
-    let rel2 = rel.clone();
-    let r = blocking(move || Ok(s4core::edit::set_random(&path, &rel2, &keys, allow, &backups)?)).await?;
-    Ok(RandomDto { rel, changed: r.changed, backup: r.backup.display().to_string() })
+    let (moved, items, changed, failed) = blocking(move || {
+        let (mut moved, mut items, mut changed, mut failed) = (Vec::new(), 0, 0, Vec::new());
+        for (path, rel, keys) in jobs {
+            if win32::is_game_running() {
+                failed.push((rel, "Se abrió Los Sims 4: se frenó antes de tocar este archivo.".to_string()));
+                continue;
+            }
+            match s4core::edit::set_random(&path, &rel, &keys, allow, &backups) {
+                Ok(r) => {
+                    items += keys.len();
+                    changed += r.changed;
+                    moved.push((rel, r.backup));
+                }
+                Err(e) => failed.push((rel, e.to_string())),
+            }
+        }
+        Ok((moved, items, changed, failed))
+    })
+    .await?;
+    for (rel, e) in &failed {
+        log::error(&format!("Sims al azar en {rel}: {e}"));
+    }
+    let verb = if allow { "permitir" } else { "no usar" };
+    record_restore(&state, format!("{verb} en Sims al azar {}", plural(items, "prenda", "prendas")), &moved, &[]);
+    Ok(RandomDto { rels: moved.into_iter().map(|(r, _)| r).collect(), changed, failed })
 }
 
 #[derive(serde::Deserialize)]
@@ -166,7 +206,7 @@ pub async fn remove_items_bulk(
     }
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
-    blocking(move || {
+    let out = blocking(move || {
         let total = jobs.len();
         let mut out = BulkRemovalDto {
             done: Vec::new(),
@@ -197,7 +237,18 @@ pub async fn remove_items_bulk(
         let _ = app.emit("remove-progress", (total, total, ""));
         Ok(out)
     })
-    .await
+    .await?;
+    for (rel, e) in &out.failed {
+        log::error(&format!("quitar de {rel}: {e}"));
+    }
+    let moved: Vec<(String, PathBuf)> = out.done.iter().map(|r| (r.rel.clone(), PathBuf::from(&r.backup))).collect();
+    let label = format!(
+        "quitar {} sin usar de {}",
+        plural(out.done.iter().map(|r| r.removed_items).sum(), "ítem", "ítems"),
+        plural(out.done.len(), "archivo", "archivos")
+    );
+    record_restore(&state, label, &moved, &[]);
+    Ok(out)
 }
 
 /// Espacio libre (bytes) en el disco de la carpeta Mods, donde van las copias de seguridad.
@@ -205,31 +256,6 @@ pub async fn remove_items_bulk(
 pub fn free_space(state: State<'_, AppState>) -> AppResult<u64> {
     let dir = sims_dir(&state)?;
     win32::disk_free(&dir).ok_or_else(|| "No se pudo medir el espacio libre.".into())
-}
-
-/// Deshace un cambio: saca de Mods el archivo creado (si hubo) y devuelve cada copia a su lugar.
-#[tauri::command]
-pub async fn undo_change(
-    state: State<'_, AppState>,
-    restores: Vec<(String, String)>,
-    created: Vec<String>,
-) -> AppResult<()> {
-    ensure_game_closed()?;
-    let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
-    let root = backup_root(&state)?;
-    let mut list = Vec::new();
-    for (rel, b) in restores {
-        if !s4core::is_safe_rel_path(&rel) {
-            return Err("Ruta no permitida".into());
-        }
-        let b_canon = validate_backup_path(&root, &PathBuf::from(b))?;
-        list.push((rel, b_canon));
-    }
-    if created.iter().any(|c| !s4core::is_safe_rel_path(c)) {
-        return Err("Ruta no permitida".into());
-    }
-    lock(&state.open)?.clear();
-    blocking(move || Ok(s4core::edit::undo_change(&mods, &list, &created, &root)?)).await
 }
 
 #[derive(Serialize)]
@@ -344,6 +370,7 @@ pub async fn merge_files(
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
     let rel = target.rel.clone();
+    let count = order.len();
     let r = blocking(move || {
         Ok(s4core::edit::merge(
             &inputs,
@@ -354,6 +381,12 @@ pub async fn merge_files(
         )?)
     })
     .await?;
+    record_restore(
+        &state,
+        format!("combinar {} en {}", plural(count, "archivo", "archivos"), base_name(&rel)),
+        &r.moved,
+        &r.created,
+    );
     Ok(MergeDto {
         rel,
         resources: r.resources,
@@ -397,9 +430,14 @@ pub async fn resolve_conflicts(
     if choices.is_empty() {
         return Err("No hay conflictos elegidos.".into());
     }
+    // Con un solo conflicto, el historial nombra el archivo que se conservó.
+    let mut kept = None;
     let files = {
         let lib = lock(&state.library)?;
         let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
+        if let [c] = choices.as_slice() {
+            kept = lib.packages.get(c.winner).map(|f| base_name(&f.rel).to_string());
+        }
         let mut per_file: BTreeMap<usize, std::collections::HashSet<ResourceKey>> = BTreeMap::new();
         for c in &choices {
             let conf = lib
@@ -438,6 +476,11 @@ pub async fn resolve_conflicts(
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
     let r = blocking(move || Ok(s4core::edit::drop_keys(&files, &backups)?)).await?;
+    let label = match kept {
+        Some(name) => format!("resolver conflicto en favor de {name}"),
+        None => format!("resolver {} entre merges", plural(choices.len(), "conflicto", "conflictos")),
+    };
+    record_restore(&state, label, &r.moved, &[]);
     Ok(ResolveDto {
         moved: r
             .moved
@@ -498,8 +541,16 @@ pub async fn move_items(
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
     let dest_rel = target.rel.clone();
+    let src_rel = src.rel.clone();
     let r = blocking(move || Ok(s4core::edit::move_items(&src, &keys, &target, exists, &backups)?))
         .await?;
+    let items = plural(r.items, "ítem", "ítems");
+    let label = if exists {
+        format!("mover {items} a {}", base_name(&dest_rel))
+    } else {
+        format!("extraer {items} de {}", base_name(&src_rel))
+    };
+    record_restore(&state, label, &r.moved, &r.created);
     Ok(MoveDto {
         dest_rel,
         items: r.items,

@@ -62,9 +62,19 @@ pub struct Removal {
     pub backup: PathBuf,
 }
 
+/// Segundos desde 1970 (UTC).
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 /// Fecha y hora UTC en formato `2026-11-26_153012`, sin dependencias.
-fn stamp() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+pub fn stamp() -> String {
+    stamp_at(unix_now())
+}
+
+/// [`stamp`] para un momento dado. Las carpetas de copias se llaman así, y se ordenan solas.
+pub(crate) fn stamp_at(secs: u64) -> String {
+    let secs = secs as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Algoritmo de Howard Hinnant: días desde 1970 a fecha civil.
     let z = days + 719_468;
@@ -80,7 +90,11 @@ fn stamp() -> String {
 }
 
 /// Mueve un archivo; si `rename` no puede (otra unidad), copia y borra.
+/// Nunca pisa: si `to` ya existe, falla (así una copia de seguridad no se pierde).
 pub(crate) fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("ya existe {}", to.display())));
+    }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -88,7 +102,10 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
         Ok(()) => Ok(()),
         Err(_) => {
             std::fs::copy(from, to)?;
-            std::fs::remove_file(from)
+            // Si el original no se puede sacar, se borra la copia recién hecha: queda como estaba.
+            std::fs::remove_file(from).inspect_err(|_| {
+                let _ = std::fs::remove_file(to);
+            })
         }
     }
 }
@@ -266,19 +283,33 @@ pub fn set_random(path: &Path, rel: &str, roots: &[ResourceKey], allow: bool, ba
     Ok(RandomChange { changed, backup })
 }
 
-/// Deshace un cambio: devuelve la copia `backup` a `path`. Lo que haya en `path` ahora
-/// se guarda al lado de la copia con el sufijo `.deshecho`.
-pub fn restore(path: &Path, backup: &Path) -> EditResult<()> {
-    if !backup.is_file() {
-        return Err(EditError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "no se encontró la copia de seguridad")));
+/// Lugar en `dir` para apartar lo que hay hoy en `rel`, sin pisar un `.deshecho` anterior.
+fn aside_path(dir: &Path, rel: &str) -> PathBuf {
+    let mut name = rel_in(dir, rel).into_os_string();
+    name.push(".deshecho");
+    let base = PathBuf::from(&name);
+    let mut candidate = base.clone();
+    let mut n = 2;
+    while candidate.exists() {
+        let mut next = base.as_os_str().to_owned();
+        next.push(format!(" ({n})"));
+        candidate = PathBuf::from(next);
+        n += 1;
     }
-    if path.exists() {
-        let mut aside = backup.as_os_str().to_owned();
-        aside.push(".deshecho");
-        move_file(path, Path::new(&aside))?;
-    }
-    move_file(backup, path)?;
+    candidate
+}
+
+/// Mueve y lo anota en `done`, para poder volver atrás.
+fn move_logged(from: &Path, to: &Path, done: &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<()> {
+    move_file(from, to)?;
+    done.push((from.to_path_buf(), to.to_path_buf()));
     Ok(())
+}
+
+fn move_back(done: &[(PathBuf, PathBuf)]) {
+    for (from, to) in done.iter().rev() {
+        let _ = move_file(to, from);
+    }
 }
 
 // ---------------------------------------------------------------- Combinar
@@ -462,25 +493,44 @@ pub fn merge(
 }
 
 /// Deshace un cambio: saca de Mods el archivo creado (si hubo) y devuelve cada copia a su lugar.
-/// Lo que se reemplaza queda junto a las copias con el sufijo `.deshecho`.
+/// Lo que se saca de Mods queda con el sufijo `.deshecho` en una carpeta de copias **de hoy**, no en
+/// la del cambio original: así «borrar las de más de N días» no se lleva algo recién apartado.
+/// Todo o nada: si un paso falla, lo ya movido vuelve atrás y se puede reintentar.
 pub fn undo_change(mods: &Path, restores: &[(String, PathBuf)], created: &[String], backup_root: &Path) -> EditResult<()> {
     for (_, b) in restores {
         if !b.is_file() {
-            return Err(EditError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, format!("falta la copia {}", b.display()))));
+            return Err(EditError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "falta una copia de seguridad")));
         }
     }
     let aside_dir = new_backup_dir(backup_root);
-    for rel in created {
-        let path = rel_in(mods, rel);
-        // Si el creado también es un destino a restaurar, `restore` ya lo aparta.
-        if path.exists() && !restores.iter().any(|(r, _)| r == rel) {
-            let mut aside = rel_in(&aside_dir, rel).into_os_string();
-            aside.push(".deshecho");
-            move_file(&path, Path::new(&aside))?;
+    let mut done = Vec::new();
+    let result = (|| -> std::io::Result<()> {
+        for rel in created {
+            let path = rel_in(mods, rel);
+            // Si el creado también es un destino a restaurar, se aparta en el paso siguiente.
+            if path.exists() && !restores.iter().any(|(r, _)| r == rel) {
+                move_logged(&path, &aside_path(&aside_dir, rel), &mut done)?;
+            }
         }
-    }
-    for (rel, b) in restores {
-        restore(&rel_in(mods, rel), b)?;
+        for (rel, backup) in restores {
+            let path = rel_in(mods, rel);
+            if path.exists() {
+                move_logged(&path, &aside_path(&aside_dir, rel), &mut done)?;
+            }
+            move_logged(backup, &path, &mut done)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        move_back(&done);
+        // Que un intento fallido no deje una carpeta de copias vacía.
+        for (_, to) in done.iter().filter(|(_, to)| to.starts_with(&aside_dir)) {
+            let mut dir = to.parent();
+            while let Some(d) = dir.filter(|d| d.starts_with(&aside_dir) && std::fs::remove_dir(d).is_ok()) {
+                dir = d.parent();
+            }
+        }
+        return Err(e.into());
     }
     // Las carpetas que quedaron vacías al sacar lo creado se borran (solo si están vacías).
     for rel in created {
@@ -806,6 +856,17 @@ mod tests {
     }
 
     #[test]
+    fn move_file_never_overwrites() {
+        let d = dir("move_no_overwrite");
+        std::fs::write(d.join("nuevo"), b"nuevo").unwrap();
+        std::fs::write(d.join("copia"), b"original").unwrap();
+        let e = move_file(&d.join("nuevo"), &d.join("copia")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(d.join("copia")).unwrap(), b"original");
+        assert_eq!(std::fs::read(d.join("nuevo")).unwrap(), b"nuevo");
+    }
+
+    #[test]
     fn set_random_never_touches_casp_it_cannot_fully_read() {
         let d = dir("random_unreadable");
         let file = d.join("Mods").join("Merged.package");
@@ -840,15 +901,37 @@ mod tests {
     }
 
     #[test]
-    fn restore_puts_original_back() {
+    fn undo_puts_the_original_back() {
         let d = dir("restore");
         let file = d.join("Mods").join("Merged.package");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let (a, _) = sample(&file);
         let before = std::fs::read(&file).unwrap();
         let r = remove_items(&file, "Merged.package", &[a], &d.join("backups")).unwrap();
-        restore(&file, &r.backup).unwrap();
+        undo_change(&d.join("Mods"), &[("Merged.package".to_string(), r.backup)], &[], &d.join("backups")).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn what_undo_sets_aside_survives_cleaning_old_backups() {
+        let d = std::env::temp_dir().join(format!("s4core-undo-limpieza-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (mods, bk) = (d.join("Mods"), d.join("bk"));
+        let old = bk.join("2020-01-01_120000");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(mods.join("a.package"), b"actualizado a mano").unwrap();
+        std::fs::write(mods.join("nuevo.package"), b"creado").unwrap();
+        std::fs::write(old.join("a.package"), b"viejo").unwrap();
+        let restores = [("a.package".to_string(), old.join("a.package"))];
+        undo_change(&mods, &restores, &["nuevo.package".to_string()], &bk).unwrap();
+
+        assert_eq!(crate::backups::clean(&bk, 30).sets, 1);
+        let kept: Vec<PathBuf> = std::fs::read_dir(&bk).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(kept[0].join("a.package.deshecho")).unwrap(), b"actualizado a mano");
+        assert_eq!(std::fs::read(kept[0].join("nuevo.package.deshecho")).unwrap(), b"creado");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1018,5 +1101,34 @@ mod tests {
         undo_change(&mods, &r.moved, r.created.as_slice(), &d.join("bk")).unwrap();
         assert!(!new.path.exists());
         assert_eq!(Package::open(mods.join("Origen.package")).unwrap().entries().len(), 6);
+    }
+
+    #[test]
+    fn a_failed_undo_leaves_everything_as_before_and_can_be_retried() {
+        let d = std::env::temp_dir().join(format!("s4core-undo-atomico-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (mods, bk) = (d.join("Mods"), d.join("bk"));
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&bk).unwrap();
+        std::fs::write(mods.join("a.package"), b"a nuevo").unwrap();
+        std::fs::write(bk.join("a.package"), b"a viejo").unwrap();
+        std::fs::write(bk.join("b.package"), b"b viejo").unwrap();
+        // Donde tendría que ir la carpeta de «b» hay un archivo: el segundo paso falla.
+        std::fs::write(mods.join("Sub"), b"estorbo").unwrap();
+        let restores = vec![
+            ("a.package".to_string(), bk.join("a.package")),
+            ("Sub\\b.package".to_string(), bk.join("b.package")),
+        ];
+        assert!(undo_change(&mods, &restores, &[], &bk).is_err());
+        assert_eq!(std::fs::read_dir(&bk).unwrap().count(), 2, "solo quedan las dos copias");
+        assert_eq!(std::fs::read(mods.join("a.package")).unwrap(), b"a nuevo");
+        assert_eq!(std::fs::read(bk.join("a.package")).unwrap(), b"a viejo");
+        assert_eq!(std::fs::read(bk.join("b.package")).unwrap(), b"b viejo");
+
+        std::fs::remove_file(mods.join("Sub")).unwrap();
+        undo_change(&mods, &restores, &[], &bk).unwrap();
+        assert_eq!(std::fs::read(mods.join("a.package")).unwrap(), b"a viejo");
+        assert_eq!(std::fs::read(mods.join("Sub").join("b.package")).unwrap(), b"b viejo");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
