@@ -27,6 +27,48 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// Para bajar archivos: sin tope total (un mod grande en una conexión lenta tarda lo que tarda), pero
+/// se corta si el servidor no manda nada en 60 s. No sigue redirecciones: las revisa [`open_download`].
+fn download_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent("Modshelf")
+        .build()
+        .into()
+}
+
+/// Pide la descarga siguiendo redirecciones solo hacia servidores que `trusted` acepta.
+fn open_download(url: &str, trusted: fn(&str) -> bool) -> Result<ureq::Body, String> {
+    let agent = download_agent();
+    let mut url = url.to_string();
+    for _ in 0..6 {
+        if !trusted(&url) {
+            return Err("La descarga no viene de los servidores de CurseForge; no se bajó.".into());
+        }
+        let resp = agent.get(&url).call().map_err(|e| format!("No se pudo descargar: {e}"))?;
+        match resp.status().as_u16() {
+            200 => return Ok(resp.into_body()),
+            301 | 302 | 303 | 307 | 308 => {
+                let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
+                url = redirect_target(&url, to);
+            }
+            s => return Err(format!("La descarga falló ({s}).")),
+        }
+    }
+    Err("La descarga falló: demasiadas redirecciones.".into())
+}
+
+/// Adónde lleva `Location`: puede venir entera o solo la ruta dentro del mismo servidor.
+fn redirect_target(from: &str, to: &str) -> String {
+    match from.split_once("://").map(|(scheme, rest)| (scheme, rest.split('/').next().unwrap_or(""))) {
+        Some((scheme, host)) if to.starts_with('/') && !to.starts_with("//") => format!("{scheme}://{host}{to}"),
+        _ => to.to_string(),
+    }
+}
+
 fn get(key: &str, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
     let mut req = agent().get(format!("{API}{path}")).header("x-api-key", key).header("Accept", "application/json");
     for (k, v) in query {
@@ -257,9 +299,6 @@ pub fn download(key: &str, mod_id: u64, file_id: u64, dir: &Path) -> Result<Path
             .filter(|u| !u.is_empty())
             .ok_or(NOT_ALLOWED)?,
     };
-    if !trusted_download(&url) {
-        return Err("La descarga no viene de los servidores de CurseForge; no se bajó.".into());
-    }
     let expected = f["fileLength"].as_u64().unwrap_or(0);
     if expected > MAX_DOWNLOAD {
         return Err("El archivo es demasiado grande.".into());
@@ -271,11 +310,7 @@ pub fn download(key: &str, mod_id: u64, file_id: u64, dir: &Path) -> Result<Path
     let target = folder.join(&name);
     let part = folder.join(format!("{name}.part"));
 
-    let resp = agent().get(&url).call().map_err(|e| format!("No se pudo descargar: {e}"))?;
-    if resp.status().as_u16() != 200 {
-        return Err(format!("La descarga falló ({}).", resp.status().as_u16()));
-    }
-    let mut body = resp.into_body();
+    let mut body = open_download(&url, trusted_download)?;
     let mut reader = body.with_config().limit(MAX_DOWNLOAD).reader();
     let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 1 << 16];
@@ -389,6 +424,44 @@ mod tests {
         assert!(!trusted_download("http://edge.forgecdn.net/files/mod.zip"));
         assert!(!trusted_download("https://forgecdn.net.evil.com/mod.zip"));
         assert!(!trusted_download("https://example.com/mod.zip"));
+    }
+
+    /// Servidor local que contesta una respuesta por conexión, en orden.
+    fn serve(answers: Vec<String>) -> String {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for a in answers {
+                let Ok((mut s, _)) = server.accept() else { return };
+                let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                let _ = s.write_all(a.as_bytes());
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn every_redirect_is_checked() {
+        let go = |to: &str| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDBPF".to_string();
+        let local = |u: &str| u.starts_with("http://127.0.0.1:");
+
+        let base = serve(vec![go("/otro/mod.zip"), ok.clone()]);
+        assert_eq!(open_download(&base, local).unwrap().read_to_string().unwrap(), "DBPF");
+        // El segundo salto va a un servidor que no es de confianza: no se pide nada ahí.
+        let evil = serve(vec![ok]).replace("127.0.0.1", "localhost");
+        let base = serve(vec![go(&evil)]);
+        assert!(open_download(&base, local).unwrap_err().contains("CurseForge"));
+        assert!(open_download("https://example.com/x", trusted_download).is_err());
+    }
+
+    #[test]
+    fn redirects_resolve_against_the_same_server() {
+        assert_eq!(redirect_target("https://a.forgecdn.net/x?y=1", "/z"), "https://a.forgecdn.net/z");
+        assert!(!trusted_download(&redirect_target("https://a.forgecdn.net/x", "//evil.com/z")));
+        assert!(!trusted_download(&redirect_target("https://a.forgecdn.net/x", "http://a.forgecdn.net/z")));
     }
 
     #[test]
