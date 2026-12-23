@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Modshelf, versión para 32 px o menos: la misma percha con el gancho y la barra más gruesos -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#23211D"/>
+  <path d="M106.3 78.2A21.7 21.7 0 1 1 139.7 97.7Q128 105.1 128 112.6V138.9" fill="none" stroke="#F2EEE6" stroke-width="15.4" stroke-linecap="round"/>
+  <path d="M32.2 190.4L73.1 108.8L128 144.6L182.9 108.8L223.8 190.4" fill="none" stroke="#F2EEE6" stroke-width="23.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M61.6 176.1L194.4 176.1L205.9 198.9L50.1 198.9Z" fill="#C8402B"/>
+</svg>

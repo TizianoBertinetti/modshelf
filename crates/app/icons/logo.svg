@@ -1,9 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <!-- Modshelf: una M hecha con paquetes sobre un estante; el del medio, en rojo, es el elegido -->
+  <!-- Modshelf: una percha que también es una M; la barra roja es el estante -->
   <rect x="8" y="8" width="240" height="240" rx="52" fill="#23211D"/>
-  <rect x="52" y="74" width="34" height="110" rx="5" fill="#F2EEE6"/>
-  <rect x="111" y="104" width="34" height="80" rx="5" fill="#C8402B"/>
-  <rect x="170" y="74" width="34" height="110" rx="5" fill="#F2EEE6"/>
-  <path d="M60 74 L128 116 L196 74" fill="none" stroke="#F2EEE6" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="40" y="184" width="176" height="14" rx="4" fill="#F2EEE6"/>
+  <path d="M108 83.8A20.0 20.0 0 1 1 138.8 101.7Q128 108.5 128 115.4V139.6" fill="none" stroke="#F2EEE6" stroke-width="10.0" stroke-linecap="round"/>
+  <path d="M39.8 187L77.4 111.9L128 144.9L178.6 111.9L216.2 187" fill="none" stroke="#F2EEE6" stroke-width="20.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M65.6 180.4L190.4 180.4L195.4 190.4L60.6 190.4Z" fill="#C8402B"/>
 </svg>
