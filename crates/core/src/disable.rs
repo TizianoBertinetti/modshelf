@@ -96,20 +96,26 @@ pub fn list_disabled(off_root: &Path) -> Vec<(String, u64)> {
     out
 }
 
-fn content_hash(path: &Path) -> std::io::Result<u64> {
-    use std::hash::Hasher;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    let mut f = std::fs::File::open(path)?;
-    let mut buf = vec![0u8; 1 << 20];
+/// Si dos archivos del mismo tamaño son iguales byte a byte. Corta en la primera diferencia.
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    // Bloques grandes: en un disco mecánico, alternar entre los dos archivos cuesta caro.
+    let (mut x, mut y) = (Vec::new(), Vec::new());
     loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
+        x.clear();
+        y.clear();
+        (&mut a).take(BLOCK).read_to_end(&mut x)?;
+        (&mut b).take(BLOCK).read_to_end(&mut y)?;
+        if x != y {
+            return Ok(false);
         }
-        h.write(&buf[..n]);
+        if x.is_empty() {
+            return Ok(true);
+        }
     }
-    Ok(h.finish())
 }
+
+const BLOCK: u64 = 4 << 20;
 
 /// Grupos de `.package` con el mismo contenido. En cada grupo el primero es el que se queda
 /// (el de ruta más corta; a igual largo, el primero en orden), el resto son copias de más.
@@ -122,13 +128,17 @@ pub fn exact_duplicates(lib: &Library) -> Vec<Vec<String>> {
     }
     let mut groups = Vec::new();
     for (_, rels) in by_size.into_iter().filter(|(_, v)| v.len() > 1) {
-        let mut by_hash: HashMap<u64, Vec<String>> = HashMap::new();
+        let mut same: Vec<Vec<String>> = Vec::new();
         for r in rels {
-            if let Ok(h) = content_hash(&rel_in(&lib.root, r)) {
-                by_hash.entry(h).or_default().push(r.to_string());
+            let path = rel_in(&lib.root, r);
+            // Si uno no se puede leer, no se lo da por copia de nadie.
+            let equal = |g: &Vec<String>| same_content(&rel_in(&lib.root, &g[0]), &path).unwrap_or(false);
+            match same.iter_mut().find(|g| equal(g)) {
+                Some(g) => g.push(r.to_string()),
+                None => same.push(vec![r.to_string()]),
             }
         }
-        for (_, mut g) in by_hash.into_iter().filter(|(_, v)| v.len() > 1) {
+        for mut g in same.into_iter().filter(|v| v.len() > 1) {
             g.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
             groups.push(g);
         }

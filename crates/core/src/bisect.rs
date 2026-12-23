@@ -51,6 +51,7 @@ pub fn units(mut rels: Vec<String>) -> Vec<Vec<String>> {
                 while let Some(c) = cur {
                     if script_dirs.contains(c) {
                         k = Some(format!("d:{c}"));
+                        break;
                     }
                     cur = c.rfind('\\').map(|i| &c[..i]);
                 }
@@ -158,5 +159,8 @@ mod tests {
         assert_eq!(u.len(), 4);
         assert!(u.iter().any(|g| g.len() == 2 && g.iter().all(|r| r.starts_with("Scripts X"))));
         assert!(u.iter().any(|g| g.len() == 2 && g.iter().all(|r| r.starts_with("WW_Main"))));
+        // Un mod con su propia carpeta no se mezcla con el script de la carpeta de arriba.
+        let u = units(vec!["S\\a.ts4script".into(), "S\\B\\b.ts4script".into(), "S\\B\\b.package".into()]);
+        assert_eq!(u.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
     }
 }
