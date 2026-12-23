@@ -32,7 +32,7 @@ struct Job {
 
 #[tauri::command]
 pub async fn missing_meshes(state: State<'_, AppState>) -> AppResult<Vec<NoMesh>> {
-    let (root, rels, jobs) = {
+    let (root, files, jobs) = {
         let g = lock(&state.library)?;
         let lib = g.as_ref().ok_or_else(|| AppError::Message("La biblioteca todavía no está cargada.".into()))?;
         let jobs: Vec<Job> = lib
@@ -51,12 +51,11 @@ pub async fn missing_meshes(state: State<'_, AppState>) -> AppResult<Vec<NoMesh>
                 (!parts.is_empty()).then(|| Job { p, path: lib.root.join(&f.rel), parts })
             })
             .collect();
-        (lib.root.clone(), lib.packages.iter().map(|f| f.rel.clone()).collect::<Vec<_>>(), jobs)
+        (lib.root.clone(), sim::mod_files(lib), jobs)
     };
     blocking(move || {
         let game = crate::game::game_index().map_err(AppError::Message)?;
-        let rel_refs: Vec<&str> = rels.iter().map(String::as_str).collect();
-        let mods = sim::mods_assets_in(&root, &rel_refs);
+        let mods = sim::mods_assets_in(&root, &files);
         let found = |own: &HashSet<(u32, u64)>, k: &ResourceKey| {
             own.contains(&(k.type_id, k.instance)) || mods.find(k).is_some() || game.has_asset(k)
         };

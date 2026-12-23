@@ -24,12 +24,14 @@ pub struct Resolver {
     opened: HashMap<usize, (Package, HashMap<ResourceKey, IndexEntry>)>,
     /// SMOD y BOND de Mods: (tipo, instancia) → (archivo, clave).
     shape_keys: Option<HashMap<(u32, u64), (usize, ResourceKey)>>,
+    /// Índice de Mods, para no volver a comprobarlo en cada recurso: `lib` no cambia.
+    assets: Option<Arc<AssetIndex>>,
 }
 
 impl Resolver {
     pub fn new(lib: Library) -> Self {
         let instances = s4core::tray::item_instances(&lib);
-        Resolver { lib, instances, opened: HashMap::new(), shape_keys: None }
+        Resolver { lib, instances, opened: HashMap::new(), shape_keys: None, assets: None }
     }
 
     /// Primero Mods (gana el CC y los reemplazos por defecto), después el juego.
@@ -71,7 +73,7 @@ impl Resolver {
             Src::Game(_) => None,
         };
         own.or_else(|| crate::game::game_asset(key)).or_else(|| {
-            let p = *mods_assets(&self.lib).exact.get(key)?;
+            let p = *self.assets().exact.get(key)?;
             self.read_mods(p, key)
         })
     }
@@ -86,9 +88,14 @@ impl Resolver {
         })
     }
 
+    fn assets(&mut self) -> Arc<AssetIndex> {
+        let lib = &self.lib;
+        self.assets.get_or_insert_with(|| mods_assets_in(&lib.root, &mod_files(lib))).clone()
+    }
+
     /// Un recurso de cualquier archivo de Mods.
     fn any_mods(&mut self, key: &ResourceKey) -> Option<Vec<u8>> {
-        let p = *mods_assets(&self.lib).exact.get(key)?;
+        let p = *self.assets().exact.get(key)?;
         self.read_mods(p, key)
     }
 
@@ -193,24 +200,31 @@ fn is_asset(t: u32) -> bool {
     matches!(t, RLE2_TYPE | IMG_TYPE | dbpf::LRLE_TYPE | 0xB6C8_B6A0 | dbpf::MODL_TYPE | dbpf::MLOD_TYPE | dbpf::GEOM_TYPE)
 }
 
-static MODS_ASSETS: Mutex<Option<(PathBuf, usize, Arc<AssetIndex>)>> = Mutex::new(None);
+/// Un archivo de Mods: ruta relativa, tamaño y fecha.
+pub type ModFile = (String, u64, u64);
 
-/// El índice de toda la carpeta Mods. Se arma la primera vez que hace falta leyendo solo el
-/// índice de cada archivo, y se rehace si cambia la cantidad de archivos.
-pub fn mods_assets(lib: &Library) -> Arc<AssetIndex> {
-    let rels: Vec<&str> = lib.packages.iter().map(|f| f.rel.as_str()).collect();
-    mods_assets_in(&lib.root, &rels)
+/// Los archivos de la biblioteca, en su orden: el índice guarda posiciones en esta lista.
+pub fn mod_files(lib: &Library) -> Vec<ModFile> {
+    lib.packages.iter().map(|f| (f.rel.clone(), f.index.size, f.index.modified)).collect()
 }
 
-pub fn mods_assets_in(root: &Path, rels: &[&str]) -> Arc<AssetIndex> {
+static MODS_ASSETS: Mutex<Option<(PathBuf, u64, Arc<AssetIndex>)>> = Mutex::new(None);
+
+/// El índice de toda la carpeta Mods. Se arma la primera vez que hace falta leyendo solo el
+/// índice de cada archivo, y se rehace si alguno cambió, se movió o se renombró.
+pub fn mods_assets_in(root: &Path, files: &[ModFile]) -> Arc<AssetIndex> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut h);
+    let tag = h.finish();
     let mut g = MODS_ASSETS.lock().unwrap();
-    if let Some((r, n, idx)) = g.as_ref() {
-        if r == root && *n == rels.len() {
+    if let Some((r, t, idx)) = g.as_ref() {
+        if r == root && *t == tag {
             return idx.clone();
         }
     }
     let mut idx = AssetIndex::default();
-    for (p, rel) in rels.iter().enumerate() {
+    for (p, (rel, ..)) in files.iter().enumerate() {
         let Ok(pkg) = Package::open(root.join(rel)) else { continue };
         for e in pkg.entries().iter().filter(|e| is_asset(e.key.type_id)) {
             idx.exact.insert(e.key, p);
@@ -218,14 +232,14 @@ pub fn mods_assets_in(root: &Path, rels: &[&str]) -> Arc<AssetIndex> {
         }
     }
     let idx = Arc::new(idx);
-    *g = Some((root.to_path_buf(), rels.len(), idx.clone()));
+    *g = Some((root.to_path_buf(), tag, idx.clone()));
     idx
 }
 
 /// Un recurso de otro archivo de Mods (por clave, o por tipo e instancia si el grupo no está).
-pub fn read_mods_asset(root: &Path, rels: &[&str], k: &ResourceKey) -> Option<Vec<u8>> {
-    let (p, key) = mods_assets_in(root, rels).find(k)?;
-    let mut pkg = Package::open(root.join(rels.get(p)?)).ok()?;
+pub fn read_mods_asset(root: &Path, files: &[ModFile], k: &ResourceKey) -> Option<Vec<u8>> {
+    let (p, key) = mods_assets_in(root, files).find(k)?;
+    let mut pkg = Package::open(root.join(&files.get(p)?.0)).ok()?;
     let e = pkg.entries().iter().find(|e| e.key == key)?.clone();
     pkg.read(&e).ok()
 }
@@ -392,4 +406,31 @@ pub fn household(dir: &Path, id: &str) -> Result<Vec<s4core::tray::TraySim>, Str
         .ok_or("Esta entrada no tiene datos de Sims.")?;
     let data = std::fs::read(file.path()).map_err(|e| e.to_string())?;
     s4core::tray::read_household(&data).ok_or_else(|| "No se pudo leer la familia.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_index_follows_moved_files() {
+        let root = std::env::temp_dir().join(format!("modshelf-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let key = |i| ResourceKey::new(IMG_TYPE, 0, i);
+        for (name, i) in [("a.package", 1u64), ("b.package", 2)] {
+            let mut w = dbpf::PackageWriter::new();
+            w.add(dbpf::RawResource::uncompressed(key(i), vec![i as u8; 4]));
+            w.write_to_path(root.join(name)).unwrap();
+        }
+        let file = |rel: &str| (rel.to_string(), 0, 0);
+        let before = [file("a.package"), file("b.package")];
+        assert_eq!(read_mods_asset(&root, &before, &key(1)).unwrap(), [1; 4]);
+        // Ordenar en carpetas: la misma cantidad de archivos, en otro orden.
+        std::fs::rename(root.join("a.package"), root.join("z.package")).unwrap();
+        let after = [file("b.package"), file("z.package")];
+        assert_eq!(read_mods_asset(&root, &after, &key(1)).unwrap(), [1; 4]);
+        assert_eq!(read_mods_asset(&root, &after, &key(2)).unwrap(), [2; 4]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

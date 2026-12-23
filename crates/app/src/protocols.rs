@@ -169,16 +169,15 @@ pub fn cas3d_response(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Respons
     // Otros archivos de Mods: la lista se copia para no tener la biblioteca
     // bloqueada mientras se arma el índice (la primera vez).
     let other = |k: &ResourceKey| {
-        let (root, rels) = {
+        let (root, files) = {
             let g = lock(&state.library).ok()?;
             let l = g.as_ref()?;
             (
                 l.root.clone(),
-                l.packages.iter().map(|f| f.rel.clone()).collect::<Vec<_>>(),
+                sim::mod_files(l),
             )
         };
-        let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
-        sim::read_mods_asset(&root, &rels, k)
+        sim::read_mods_asset(&root, &files, k)
     };
     viewer::handle(lookup, &other, req)
 }
