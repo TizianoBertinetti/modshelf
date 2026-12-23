@@ -7,6 +7,32 @@
 import { APAR } from "./state.js";
 
 const EN = {
+  // Visita guiada
+  "¿Es esta tu carpeta Mods?": "Is this your Mods folder?",
+  "Te muestro en la app qué tocar para mirar tus mods, desactivar uno y deshacerlo. Podés saltar cualquier paso.": "I'll show you where to click to look at your mods, disable one and undo it. You can skip any step.",
+  "Es otra carpeta…": "It's another folder…",
+  "Salir": "Exit",
+  "Seguir": "Continue",
+  "Listo": "Done",
+  "Paso # de #": "Step # of #",
+  "Saltar este paso": "Skip this step",
+  "Mirá lo que tenés": "See what you have",
+  "Tocá «Biblioteca».": "Click “Library”.",
+  "Tocá una prenda o un objeto para ver qué es y en qué archivo está.": "Click an item to see what it is and which file it's in.",
+  "Elegí una categoría o una carpeta para ver qué tiene.": "Pick a category or a folder to see what's in it.",
+  "Desactivá un archivo": "Disable a file",
+  "Tocá «Desactivar su archivo». El juego deja de cargarlo, pero no se borra: en el paso siguiente lo volvés a activar.": "Click “Disable its file”. The game stops loading it, but it isn't deleted: you'll turn it back on in the next step.",
+  "Cerrá Los Sims 4 para probarlo: con el juego abierto no se cambia nada.": "Close The Sims 4 to try this: nothing is changed while the game is open.",
+  "Ahora deshacelo": "Now undo it",
+  "Tocá la flecha y tu carpeta queda como estaba. Todos los cambios quedan en el Historial.": "Click the arrow and your folder goes back to how it was. Every change is kept in History.",
+  "Buscá repetidos": "Find duplicates",
+  "Tocá «Revisar».": "Click “Review”.",
+  "Acá aparecen los archivos que traen lo mismo. Podés quedarte con uno: los demás pasan a las copias de seguridad.": "Files with the same content show up here. You can keep one: the rest go to the backups.",
+  "Instalá mods nuevos": "Install new mods",
+  "Tocá «Descargas».": "Click “Downloads”.",
+  "Instalá desde acá o soltá un .zip o un .package en cualquier parte de la ventana. Esta visita queda en Ajustes.": "Install from here or drop a .zip or .package anywhere in the window. This tour stays in Settings.",
+  "Ver la visita guiada": "See the guided tour",
+  "Ayuda": "Help",
   // Historial, copias, versiones y diagnóstico
   "Los cambios en esta carpeta Mods, del más nuevo al más viejo. Se guardan al cerrar Modshelf y se deshacen en orden, empezando por el último.": "Changes to this Mods folder, newest first. They're kept when you close Modshelf and are undone in order, starting with the latest.",
   "Las copias quedan hasta que las borres.": "Backups stay until you delete them.",

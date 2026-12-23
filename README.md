@@ -60,7 +60,7 @@ Pasos:
 ## Primer uso
 
 1. Cerrá Los Sims 4: con el juego abierto se puede mirar, pero no se cambia nada.
-2. La bienvenida (3 pasos) busca tu carpeta Mods; si no es la correcta, elegila en **Ajustes → Carpetas**.
+2. Una visita guiada confirma cuál es tu carpeta Mods y te señala en la ventana qué tocar. Avanza sola a medida que lo hacés; se puede saltar y repetir desde **Ajustes**.
 3. La primera lectura puede tardar con colecciones grandes; la app se puede usar mientras tanto.
 4. Probá un cambio chico (desactivar un archivo) y deshacelo con `Ctrl+Z` para ver cómo funciona.
 

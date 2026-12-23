@@ -211,17 +211,6 @@
 .org-sample{margin-top:10px;max-height:160px;overflow:auto;border:1px solid var(--line);border-radius:var(--radius-sm);padding:8px 10px;font-size:.84rem}
 .org-sample div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
 
-/* ---------- Bienvenida ---------- */
-.wel-steps{display:flex;gap:6px;margin-bottom:14px}
-.wel-steps i{flex:1;height:4px;border-radius:2px;background:var(--line)}
-.wel-steps i.on{background:var(--accent)}
-.wel h2{font-size:1.35rem;font-weight:600}
-.wel p{color:var(--ink-2);line-height:1.6;margin-top:8px;max-width:60ch}
-.wel .pathbox{margin-top:12px}
-.wel-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
-.wel-stats div{border:1px solid var(--line);border-radius:var(--radius-md);padding:10px 12px;display:flex;flex-direction:column;gap:2px}
-.wel-stats b{font-size:1.3rem;font-variant-numeric:tabular-nums}
-.wel-stats span{color:var(--ink-3);font-size:.88rem}
 .f-act{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 
 /* ---------- Desactivados, perfiles, comparar ---------- */
@@ -275,3 +264,15 @@
 .nm-th{display:flex;gap:4px}.nm-th .th{width:40px;height:40px;border-radius:var(--radius-sm);background:var(--field-ro);border:1px solid var(--line);display:grid;place-items:center;overflow:hidden}
 .nm-th .th svg{width:30px;height:30px}.nm-th .th img{width:100%;height:100%;object-fit:contain}
 .nm-txt{display:grid;gap:2px;min-width:0}.nm-txt .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Visita guiada: debajo de las ventanas (50) y arriba de todo lo demás */
+.tour{position:fixed;inset:0;z-index:45;pointer-events:none}
+.tour[hidden],.tour [hidden]{display:none}
+.tour-shade{position:absolute;background:rgb(0 0 0/.5);pointer-events:auto}
+.tour-ring{position:absolute;border:2.5px solid var(--ac);border-radius:var(--radius-md)}
+.tour-card{position:absolute;width:min(380px,calc(100vw - 28px));padding:16px 18px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius-lg);box-shadow:0 10px 30px rgb(0 0 0/.28);pointer-events:auto}
+.tour-head{display:flex;justify-content:space-between;align-items:center;min-height:28px;font-size:.9rem;margin-bottom:4px}
+.tour-card h2{font-size:1.3rem;font-weight:600}
+.tour-card p{color:var(--ink-2);line-height:1.5;margin-top:6px}
+.tour-path{margin-top:8px;font-size:.9rem;overflow-wrap:anywhere}
+.tour-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}

@@ -5,6 +5,7 @@ import {
   toast, undo, reveal, applyGuards, hooks, history, recorded, blocked, changed,
 } from "./state.js";
 import { pendingTop } from "./history.js";
+import { createTour } from "./tour.js";
 import { openDisabled, openProfiles, openDuplicates, openBisect, openNoMesh } from "./mods.js";
 import { appearanceHTML, wireSettingsAppearance, settingsThumbsHTML, wireSettingsThumbs, SET, clearCache, openModal, closeModal } from "./modals.js";
 
@@ -220,6 +221,7 @@ function settingsHTML(sys) {
    <section class="panel set-sec" id="s-about" aria-label="Acerca de"><div class="panel-h">Acerca de</div><div class="set-body">
      <div class="set-row"><div class="set-lbl">Modshelf</div><div><span id="stVer">—</span> · Licencia MIT</div></div>
      <div class="set-row"><div class="set-lbl">Actualizaciones</div><div class="f-act"><button class="btn sm" id="stUpd">Buscar actualizaciones</button><span class="muted" id="stUpdMsg" aria-live="polite"></span></div></div>
+     <div class="set-row"><div class="set-lbl">Ayuda</div><div class="f-act"><button class="btn sm" id="stTour">Ver la visita guiada</button></div></div>
      <div class="set-row"><span class="set-lbl">Al abrir</span><div><label class="org-opt"><input type="checkbox" id="stUpdAuto" ${APAR.updateCheck !== false ? "checked" : ""}> Avisarme si hay una versión nueva de Modshelf</label><p class="set-hint">Consulta la última Release en GitHub. No manda datos tuyos.</p></div></div>
      <div class="set-row"><div class="set-lbl">¿Algo falló?</div><div><button class="btn sm" id="stDiag">Copiar diagnóstico</button><p class="set-hint">Versión, datos generales y últimos errores, sin rutas de tu PC ni tu nombre. Puede nombrar archivos de Mods: revisalo antes de pegarlo en un reporte en github.com/TizianoBertinetti/modshelf/issues.</p></div></div>
      <div class="set-row"><div class="set-lbl">Atajos de teclado</div><div><button class="btn sm" id="stKeys">Ver atajos</button></div></div>
@@ -259,6 +261,7 @@ function wireSettings() {
   const auto = $("#stAutoMods"); if (auto) auto.onclick = () => setModsDir(null);
   $("#stKeys").onclick = () => hooks.openHelp?.();
   $("#stUpd").onclick = checkUpdate;
+  $("#stTour").onclick = () => tour.start();
   $("#stUpdAuto").onchange = e => { APAR.updateCheck = e.target.checked; saveAppearance(); };
   $("#stDiag").onclick = copyDiagnostics;
   showBackups();
@@ -360,29 +363,21 @@ async function orgApply() {
   }
 }
 
-/* ------------------------------ Bienvenida (primera vez) ------------------------------ */
+/* ------------------------------ Visita guiada (primera vez) ------------------------------ */
 const WEL_KEY = "modshelf-bienvenida";
-let welStep = 0;
+const tour = createTour({
+  state: () => ({
+    view: S.view, active: S.active, items: D.items.size, path: store.L?.modsPath || "", gameOpen: S.gameOpen,
+    top: pendingTop(history.entries)?.id ?? null,
+    cards: !!$("#vwin [data-id]"),
+    modal: $("#backdrop").classList.contains("show") || $("#palBackdrop").classList.contains("show") || !!$("#boot"),
+  }),
+  pickFolder: pickModsDir,
+  done: () => { try { localStorage.setItem(WEL_KEY, "1"); } catch {} },
+});
 export function maybeWelcome() {
   try { if (localStorage.getItem(WEL_KEY)) return; } catch { return; }
-  if (!store.L || $("#backdrop").classList.contains("show")) return;
-  welStep = 0; welShow();
-}
-function welDone() { try { localStorage.setItem(WEL_KEY, "1"); } catch {} }
-function welShow() {
-  const L = store.L, bars = [0, 1, 2].map(i => `<i class="${i <= welStep ? "on" : ""}"></i>`).join("");
-  const body = [
-    `<h2>Encontramos tu carpeta Mods</h2><p>Modshelf va a mirar y ordenar lo que hay acá. Si tu juego usa otra carpeta, la podés cambiar en Ajustes cuando quieras.</p>${pathBox(L.modsPath || "")}`,
-    `<h2>Nunca borramos nada</h2><p>Antes de cambiar un archivo guardamos el original en una carpeta de copias, fuera de Mods para que el juego no la cargue. Cualquier cambio se deshace con un clic desde el Historial.</p><p>Y mientras Los Sims 4 esté abierto, no tocamos nada.</p>`,
-    `<h2>Ya revisamos tu carpeta</h2><div class="wel-stats"><div><b>${fileCount().toLocaleString("es")}</b><span>archivos</span></div><div><b>${D.merges.size.toLocaleString("es")}</b><span>con prendas u objetos</span></div><div><b>${D.conflicts.length.toLocaleString("es")}</b><span>para revisar</span></div></div>${L.pending ? "<p>Todavía estamos leyendo algunas prendas: los números se completan solos en un rato.</p>" : ""}<p>En Inicio vas a ver qué conviene hacer primero. ¿Preferís ver todos los detalles técnicos? Elegí el modo avanzado en Ajustes.</p>`,
-  ][welStep];
-  openModal(`<div class="modal-b wel"><div class="wel-steps" aria-label="Paso ${welStep + 1} de 3">${bars}</div>${body}</div>
-    <div class="modal-f"><button class="btn ghost" id="welSkip">${welStep < 2 ? "Saltear" : ""}</button><div style="display:flex;gap:8px">${welStep ? '<button class="btn" id="welBack">Atrás</button>' : ""}<button class="btn primary" id="welNext">${welStep < 2 ? "Siguiente" : "Empezar"}</button></div></div>`, { kind: "wel" });
-  wireCopy($("#modal"));
-  const skip = $("#welSkip"); if (welStep >= 2) skip.style.visibility = "hidden";
-  skip.onclick = () => { welDone(); closeModal(); };
-  const back = $("#welBack"); if (back) back.onclick = () => { welStep--; welShow(); };
-  $("#welNext").onclick = () => { if (welStep < 2) { welStep++; welShow(); } else { welDone(); closeModal(); } };
+  if (store.L) tour.start();
 }
 
 /* ------------------------------ Actualizaciones de Modshelf ------------------------------ */
