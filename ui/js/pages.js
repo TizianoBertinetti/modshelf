@@ -163,6 +163,9 @@ async function copyDiagnostics() {
 /* ------------------------------ Ajustes ------------------------------ */
 const SECS = [["s-ap", "Apariencia"], ["s-modo", "Modo de uso"], ["s-carp", "Carpetas"], ["s-seg", "Seguridad y copias"], ["s-dl", "Descargas"], ["s-rend", "Rendimiento", true], ["s-about", "Acerca de"]];
 
+function wireCopy(root) {
+  $$("[data-copy]", root).forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Ruta copiada"), () => toast("No se pudo copiar")));
+}
 function pathBox(path, btns = "") {
   return `<div class="pathbox"><span class="mono" title="${esc(path)}">${esc(path)}</span><button class="btn sm ghost" data-copy="${esc(path)}" title="Copiar la ruta">Copiar</button>${btns}</div>`;
 }
@@ -259,7 +262,7 @@ function wireSettings() {
   $("#stUpdAuto").onchange = e => { APAR.updateCheck = e.target.checked; saveAppearance(); };
   $("#stDiag").onclick = copyDiagnostics;
   showBackups();
-  $$("[data-copy]", root).forEach(b => b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Ruta copiada"), () => toast("No se pudo copiar")));
+  wireCopy(root);
   if (TAURI?.app?.getVersion) TAURI.app.getVersion().then(v => { const el = $("#stVer"); if (el) el.textContent = "Versión " + v; }).catch(() => {});
   // Índice lateral: lleva a cada sección y marca en cuál estás.
   const nav = $$(".set-nav a");
@@ -375,6 +378,7 @@ function welShow() {
   ][welStep];
   openModal(`<div class="modal-b wel"><div class="wel-steps" aria-label="Paso ${welStep + 1} de 3">${bars}</div>${body}</div>
     <div class="modal-f"><button class="btn ghost" id="welSkip">${welStep < 2 ? "Saltear" : ""}</button><div style="display:flex;gap:8px">${welStep ? '<button class="btn" id="welBack">Atrás</button>' : ""}<button class="btn primary" id="welNext">${welStep < 2 ? "Siguiente" : "Empezar"}</button></div></div>`, { kind: "wel" });
+  wireCopy($("#modal"));
   const skip = $("#welSkip"); if (welStep >= 2) skip.style.visibility = "hidden";
   skip.onclick = () => { welDone(); closeModal(); };
   const back = $("#welBack"); if (back) back.onclick = () => { welStep--; welShow(); };

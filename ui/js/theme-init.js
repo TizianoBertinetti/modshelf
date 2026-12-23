@@ -24,6 +24,7 @@
     startView:["home","explorer","conflicts","tray","catalog"].indexOf(cfg.startView)>=0?cfg.startView:"home",
     notifyDl:cfg.notifyDl!==false,
     preThumbs:cfg.preThumbs!==false,
+    updateCheck:cfg.updateCheck!==false,
     lang:cfg.lang==="en"?"en":"es"
   };
   var resolved=a.theme==="system"?(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):a.theme;

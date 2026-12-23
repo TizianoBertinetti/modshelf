@@ -23,10 +23,10 @@ pub fn game_running() -> bool {
     win32::is_game_running()
 }
 
-/// Abre el Explorador de Windows con el archivo seleccionado.
+/// Abre el Explorador de Windows con el archivo seleccionado; «.» es la carpeta Mods.
 #[tauri::command]
 pub fn reveal(state: State<'_, AppState>, rel: String) -> AppResult<()> {
-    if !s4core::is_safe_rel_path(&rel) {
+    if rel != "." && !s4core::is_safe_rel_path(&rel) {
         return Err("Ruta no permitida".into());
     }
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
