@@ -13,7 +13,7 @@ use super::{base_name, plural};
 use crate::dto::{to_dto, LibraryDto};
 use crate::error::{blocking, lock, AppError, AppResult};
 use crate::state::{
-    app_dir, backup_root, cache_path, ensure_game_closed, folder_tag, sims_dir, validate_target_in_mods, AppState,
+    app_dir, backup_root, cache_path, ensure_game_closed, folder_tag, read_json, sims_dir, validate_target_in_mods, AppState,
 };
 
 fn off_root(state: &AppState) -> AppResult<PathBuf> {
@@ -130,17 +130,12 @@ fn profiles_path(state: &AppState) -> AppResult<PathBuf> {
 }
 
 fn load_profiles(state: &AppState) -> AppResult<Profiles> {
-    let p = profiles_path(state)?;
-    Ok(std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    Ok(read_json(&profiles_path(state)?).unwrap_or_default())
 }
 
 fn save_profiles(state: &AppState, ps: &Profiles) -> AppResult<()> {
-    let p = profiles_path(state)?;
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
     let data = serde_json::to_vec_pretty(ps).map_err(|e| AppError::Message(format!("No se pudo guardar: {e}")))?;
-    std::fs::write(p, data)?;
+    s4core::write_atomic(&profiles_path(state)?, &data)?;
     Ok(())
 }
 
@@ -340,19 +335,15 @@ fn bisect_path(state: &AppState) -> AppResult<PathBuf> {
 }
 
 fn load_bisect(state: &AppState) -> AppResult<Option<s4core::bisect::Bisect>> {
-    let p = bisect_path(state)?;
-    Ok(std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()))
+    Ok(read_json(&bisect_path(state)?))
 }
 
 fn save_bisect(state: &AppState, b: Option<&s4core::bisect::Bisect>) -> AppResult<()> {
     let p = bisect_path(state)?;
     match b {
         Some(b) => {
-            if let Some(d) = p.parent() {
-                std::fs::create_dir_all(d)?;
-            }
             let data = serde_json::to_vec(b).map_err(|e| AppError::Message(format!("No se pudo guardar: {e}")))?;
-            std::fs::write(p, data)?;
+            s4core::write_atomic(&p, &data)?;
         }
         None => {
             let _ = std::fs::remove_file(p);

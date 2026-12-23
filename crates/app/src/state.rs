@@ -55,21 +55,30 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 pub fn load_settings() -> Settings {
-    settings_path()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    settings_path().and_then(|p| read_json(&p)).unwrap_or_default()
+}
+
+/// Lee un JSON de la carpeta de datos. Si está dañado lo aparta (no lo pisa) y lo anota en el
+/// registro; el que llama sigue con los valores de fábrica.
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let data = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&data) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let aside = path.with_file_name(format!("{name}-dañado-{}.json", s4core::edit::stamp()));
+            let _ = std::fs::rename(path, &aside);
+            crate::log::error(&format!("{name}.json estaba dañado y se apartó: {e}"));
+            None
+        }
+    }
 }
 
 pub fn save_settings(s: &Settings) -> AppResult<()> {
     let p = settings_path().ok_or("No se encontró la carpeta de datos de la app")?;
-    let parent = p
-        .parent()
-        .ok_or("No se encontró la carpeta de datos de la app")?;
-    std::fs::create_dir_all(parent)?;
     let data = serde_json::to_vec_pretty(s)
         .map_err(|e| AppError::Message(format!("No se pudo guardar la configuración: {e}")))?;
-    std::fs::write(p, data)?;
+    s4core::write_atomic(&p, &data)?;
     Ok(())
 }
 
@@ -577,6 +586,24 @@ mod tests {
         super::move_old_data(&old, &new);
         assert!(!old.exists());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn damaged_json_is_set_aside() {
+        let d = std::env::temp_dir().join(format!("modshelf-json-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join("ajustes.json");
+        let saved = Settings { mods_dir: "D:\\Mods".into(), ..Default::default() };
+        s4core::write_atomic(&path, &serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1); // sin temporales
+        assert_eq!(read_json::<Settings>(&path).unwrap().mods_dir, "D:\\Mods");
+
+        std::fs::write(&path, b"{\"modsDir\": \"D:").unwrap();
+        assert!(read_json::<Settings>(&path).is_none());
+        assert!(!path.exists());
+        let aside = std::fs::read_dir(&d).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read(aside).unwrap(), b"{\"modsDir\": \"D:");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

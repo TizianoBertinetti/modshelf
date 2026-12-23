@@ -5,8 +5,8 @@ use s4core::organize::{self, Move, Plan};
 use tauri::State;
 
 use crate::dto::{to_dto, LibraryDto};
-use crate::error::{blocking, lock, AppError, AppResult};
-use crate::state::{backup_root, cache_path, ensure_game_closed, validate_target_in_mods, AppState};
+use crate::error::{blocking, lock, AppResult};
+use crate::state::{cache_path, ensure_game_closed, validate_target_in_mods, AppState};
 
 /// Propone el orden y lo guarda para aplicarlo tal cual (la interfaz no manda rutas).
 #[tauri::command]
@@ -30,8 +30,7 @@ pub struct OrganizeDone {
     pub library: LibraryDto,
 }
 
-/// Aplica el último orden propuesto. Deja un registro en Modshelf_Backups por si hay que
-/// deshacerlo después de cerrar la app.
+/// Aplica el último orden propuesto y lo anota en el historial, que es como se deshace.
 #[tauri::command]
 pub async fn apply_organize(state: State<'_, AppState>) -> AppResult<OrganizeDone> {
     ensure_game_closed()?;
@@ -46,16 +45,8 @@ pub async fn apply_organize(state: State<'_, AppState>) -> AppResult<OrganizeDon
         validate_target_in_mods(&mods, &m.from)?;
         validate_target_in_mods(&mods, &m.to)?;
     }
-    let log_dir = backup_root(&state)?;
     let (m2, mods2) = (moves.clone(), mods.clone());
     blocking(move || {
-        std::fs::create_dir_all(&log_dir)?;
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let log = serde_json::to_vec_pretty(&m2)
-            .map_err(|e| AppError::Message(format!("No se pudo guardar el registro: {e}")))?;
-        std::fs::write(log_dir.join(format!("orden-{secs}.json")), log)?;
         organize::apply(&mods2, &m2)?;
         Ok(())
     })

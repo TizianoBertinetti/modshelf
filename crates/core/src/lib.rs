@@ -284,6 +284,25 @@ fn scan_impl(mods: &Path, cache_path: Option<&Path>, workers: usize, quick: bool
     Library { root: mods.to_path_buf(), packages, scripts, conflicts, reindexed: pending.len(), cache_error }
 }
 
+/// Escribe al lado, fuerza los datos a disco y reemplaza: un corte a mitad de camino deja el archivo
+/// de antes entero, nunca uno a medias.
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".modshelf-tmp");
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
+        f.sync_all()
+    });
+    written.and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// Orden de las rutas igual al del recorrido de carpetas (por nombre, nivel por nivel).
 fn rel_key(rel: &str) -> Vec<&str> {
     rel.split('\\').collect()

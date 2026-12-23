@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::organize::{self, Move};
 
 const FILE: &str = "historial.json";
-/// Cambios que se recuerdan; las copias de los más viejos siguen en disco.
+/// Cambios que se recuerdan de cada carpeta Mods; las copias de los más viejos siguen en disco.
 const LIMIT: usize = 200;
 
 /// Las tres carpetas entre las que un cambio puede mover archivos.
@@ -106,7 +106,7 @@ fn join(root: &Path, rel: &str) -> PathBuf {
 }
 
 /// `rel` dentro de `root`, sin `..`, nombres reservados ni enlaces en el camino.
-fn target(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn target(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
     let bad = || fail(format!("ruta no permitida: {rel}"));
     if !crate::is_safe_rel_path(rel) {
         return Err(bad());
@@ -158,10 +158,8 @@ impl History {
     /// Escribe al lado y reemplaza: un corte a mitad de camino no deja el historial a medias.
     pub fn save(&self, backups: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(backups)?;
-        let tmp = backups.join(format!("{FILE}.modshelf-tmp"));
         let data = serde_json::to_vec(self).map_err(|e| fail(e.to_string()))?;
-        std::fs::write(&tmp, data)?;
-        std::fs::rename(&tmp, backups.join(FILE))
+        crate::write_atomic(&backups.join(FILE), &data)
     }
 
     /// Anota un cambio recién hecho en `mods`.
@@ -186,9 +184,13 @@ impl History {
             left,
             action,
         });
-        if self.entries.len() > LIMIT {
-            self.entries.drain(..self.entries.len() - LIMIT);
-        }
+        // El tope es por carpeta: usar una de prueba no le saca historial a la principal.
+        let mut extra = self.in_folder(mods).count().saturating_sub(LIMIT);
+        self.entries.retain(|e| {
+            let drop = extra > 0 && e.belongs_to(mods);
+            extra -= usize::from(drop);
+            !drop
+        });
         self.next_id
     }
 
@@ -326,6 +328,20 @@ fn undo_moves(moves: &[Move], f: &Folders) -> std::io::Result<Undone> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limit_is_per_folder() {
+        let (main, test) = (Path::new("C:\\Sims\\Mods"), Path::new("C:\\Prueba\\Mods"));
+        let action = || Action::Organize { moves: Vec::new() };
+        let mut h = History::default();
+        let first = h.push("principal".into(), main, action());
+        for _ in 0..LIMIT + 5 {
+            h.push("prueba".into(), test, action());
+        }
+        assert_eq!(h.in_folder(main).map(|e| e.id).collect::<Vec<_>>(), [first]);
+        assert_eq!(h.in_folder(test).count(), LIMIT);
+        assert_eq!(h.in_folder(test).next().unwrap().id, first + 6); // se van los más viejos
+    }
 
     fn folders(name: &str) -> Folders {
         let d = std::env::temp_dir().join(format!("s4core-historial-{name}-{}", std::process::id()));
