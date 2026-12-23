@@ -23,6 +23,9 @@ pub enum Error {
         file_len: u64,
     },
 
+    #[error("el archivo pasaría de 4 GB, el máximo del formato .package: combiná menos archivos por vez")]
+    TooLarge,
+
     #[error("tipo de compresión desconocido: 0x{0:04X}")]
     UnknownCompression(u16),
 

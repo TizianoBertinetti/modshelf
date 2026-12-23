@@ -75,6 +75,12 @@ pub fn decompress(data: &[u8], compression: Compression, expected_len: u64) -> R
     Ok(out)
 }
 
+/// Memoria a reservar para `expected` bytes descomprimidos. El tamaño lo dice el archivo, así que se
+/// limita a lo que `data` puede dar de verdad (zlib llega a 1032:1 y RefPack a menos).
+fn capacity_for(expected: usize, data: &[u8]) -> usize {
+    expected.min(data.len().saturating_mul(1032))
+}
+
 fn looks_like_zlib(data: &[u8]) -> bool {
     data.len() >= 2 && data[0] & 0x0F == 8 && (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 == 0
 }
@@ -87,8 +93,9 @@ fn looks_like_refpack(data: &[u8]) -> bool {
 /// cuyo flujo termina sin el bloque final ni la suma de control. El juego los acepta
 /// igual, así que se aceptan si producen exactamente el tamaño esperado.
 fn zlib_decompress(data: &[u8], expected_len: u64) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(expected_len as usize);
-    match flate2::read::ZlibDecoder::new(data).read_to_end(&mut out) {
+    let mut out = Vec::with_capacity(capacity_for(expected_len as usize, data));
+    // Nunca se lee más de lo que el índice declara (un byte extra alcanza para notar que no coincide).
+    match flate2::read::ZlibDecoder::new(data).take(expected_len + 1).read_to_end(&mut out) {
         Ok(_) => Ok(out),
         // Flujo truncado, pero con todo el contenido.
         Err(_) if out.len() as u64 == expected_len => Ok(out),
@@ -127,7 +134,7 @@ fn refpack_decompress(src: &[u8]) -> Result<Vec<u8>> {
     let out_len = size_bytes.iter().fold(0usize, |acc, &b| (acc << 8) | b as usize);
     pos += size_len;
 
-    let mut out: Vec<u8> = Vec::with_capacity(out_len);
+    let mut out: Vec<u8> = Vec::with_capacity(capacity_for(out_len, src));
     loop {
         let b0 = *src.get(pos).ok_or_else(|| bad("datos cortados"))? as usize;
         let byte = |i: usize| src.get(pos + i).map(|&b| b as usize).ok_or_else(|| bad("datos cortados"));
@@ -239,6 +246,18 @@ mod tests {
         let src = [0x10, 0xFB, 0x00, 0x00, 0x08, 0x0E, 0x01, b'a', b'b', 0xFC];
         let out = decompress(&src, Compression::Internal, 8).unwrap();
         assert_eq!(out, b"abababab");
+    }
+
+    #[test]
+    fn declared_sizes_do_not_reserve_memory() {
+        assert_eq!(capacity_for(u32::MAX as usize, &[0; 10]), 10_320);
+        assert_eq!(capacity_for(500, &[0; 10]), 500);
+        // Un recurso que se infla más de lo declarado se corta en el primer byte de más.
+        let packed = zlib_compress(&[0u8; 1 << 20]);
+        assert!(matches!(
+            decompress(&packed, Compression::Zlib, 100),
+            Err(Error::SizeMismatch { expected: 100, actual: 101 })
+        ));
     }
 
     #[test]

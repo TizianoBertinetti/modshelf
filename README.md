@@ -150,7 +150,8 @@ instalador sale sin firmar. Un tag `v<versión>` arma lo mismo en GitHub y deja 
   reconoce una actualización cuando instalás un archivo con el mismo nombre.
 - Los Sims 3D todavía no muestran mapas de normales, caderas, cintura ni embarazo.
 - No se probó con carpetas Mods sincronizadas en la nube (OneDrive y similares).
-- Un merge de más de 4 GB saldría corrupto (el formato guarda posiciones de 32 bits y no hay chequeo); los originales quedan en la copia. La app recomienda no pasar de 500 MB por archivo.
+- Un `.package` no puede pasar de 4 GB (el formato guarda posiciones de 32 bits): un merge más grande se cancela con un
+  aviso y no cambia nada. La app recomienda no pasar de 500 MB por archivo.
 
 ## Datos y privacidad
 

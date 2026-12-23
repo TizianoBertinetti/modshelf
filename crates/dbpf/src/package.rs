@@ -147,6 +147,11 @@ fn parse_index(buf: &[u8], count: usize) -> Result<Vec<IndexEntry>> {
     let const_group = if flags & CONST_GROUP != 0 { Some(next()?) } else { None };
     let const_inst_hi = if flags & CONST_INSTANCE_HI != 0 { Some(next()?) } else { None };
 
+    // La cantidad sale del archivo: antes de reservar memoria se comprueba que entre en el índice
+    // (cada entrada ocupa al menos 16 bytes). Un archivo dañado no puede cerrar la app.
+    if count > buf.len() / 16 {
+        return Err(Error::BadIndex(format!("dice tener {count} recursos y el índice ocupa {} bytes", buf.len())));
+    }
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         let type_id = match const_type {

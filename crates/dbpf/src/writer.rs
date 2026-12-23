@@ -8,7 +8,7 @@ use std::io::{BufWriter, Seek, Write};
 use std::path::Path;
 
 use crate::compression::{zlib_compress, Compression};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::key::ResourceKey;
 use crate::package::{
     IndexEntry, Package, CONST_GROUP, CONST_INSTANCE_HI, CONST_TYPE, HEADER_LEN, MAGIC,
@@ -104,16 +104,28 @@ impl PackageWriter {
         let mut pos = HEADER_LEN as u64;
         for res in &self.resources {
             offsets.push(pos);
+            let end = end_of(pos, res.data.len())?;
             out.write_all(&res.data)?;
-            pos += res.data.len() as u64;
+            pos = end;
         }
 
         let metas: Vec<EntryMeta> = self.resources.iter().map(EntryMeta::from).collect();
         let index = build_index(&metas, &offsets);
         let index_pos = pos;
+        end_of(index_pos, index.len())?;
         out.write_all(&index)?;
         write_header(out, metas.len(), index.len(), index_pos)
     }
+}
+
+/// Dónde termina un bloque de `len` bytes escrito en `pos`. El formato guarda posiciones de 32 bits
+/// (y tamaños de 31): si no entra es un error, porque truncarlas dejaría un archivo corrupto.
+fn end_of(pos: u64, len: usize) -> Result<u64> {
+    let end = pos + len as u64;
+    if end > u64::from(u32::MAX) || len as u64 >= u64::from(SIZE_EXTENDED_BIT) {
+        return Err(Error::TooLarge);
+    }
+    Ok(end)
 }
 
 /// Lo que el índice necesita de cada recurso.
@@ -166,19 +178,21 @@ impl StreamWriter {
 
     /// Copia un recurso tal cual (sin descomprimir).
     pub fn copy_from(&mut self, src: &mut Package, e: &IndexEntry) -> Result<()> {
+        let end = end_of(self.pos, e.disk_size as usize)?;
         let data = src.read_raw(e)?;
         self.offsets.push(self.pos);
         self.out.write_all(&data)?;
-        self.pos += data.len() as u64;
+        self.pos = end;
         self.metas.push(EntryMeta { key: e.key, disk_size: data.len() as u32, mem_size: e.mem_size, compression: e.compression });
         Ok(())
     }
 
     /// Agrega un recurso nuevo o modificado.
     pub fn add(&mut self, r: &RawResource) -> Result<()> {
+        let end = end_of(self.pos, r.data.len())?;
         self.offsets.push(self.pos);
         self.out.write_all(&r.data)?;
-        self.pos += r.data.len() as u64;
+        self.pos = end;
         self.metas.push(EntryMeta { key: r.key, disk_size: r.data.len() as u32, mem_size: r.mem_size, compression: r.compression });
         Ok(())
     }
@@ -194,6 +208,7 @@ impl StreamWriter {
     /// Escribe el índice y la cabecera, y fuerza los datos a disco. Devuelve cuántos recursos hay.
     pub fn finish(mut self) -> Result<usize> {
         let index = build_index(&self.metas, &self.offsets);
+        end_of(self.pos, index.len())?;
         self.out.write_all(&index)?;
         write_header(&mut self.out, self.metas.len(), index.len(), self.pos)?;
         self.out.flush()?;
@@ -349,6 +364,41 @@ mod tests {
         for e in &entries {
             assert_eq!(out.read(e).unwrap(), vec![e.key.instance as u8; 300]);
         }
+    }
+
+    #[test]
+    fn refuses_to_pass_4_gb() {
+        let key = ResourceKey::new(1, 2, 3);
+        let res = RawResource::uncompressed(key, vec![7; 100]);
+        let src = temp_path("limit_src.package");
+        let mut p = PackageWriter::new();
+        p.add(res.clone());
+        p.write_to_path(&src).unwrap();
+        let mut pkg = Package::open(&src).unwrap();
+        let entry = pkg.entries()[0].clone();
+
+        // Se simula lo ya escrito moviendo la posición: no hace falta escribir 4 GB.
+        let mut w = StreamWriter::create(&temp_path("limit_dst.package")).unwrap();
+        w.pos = u64::from(u32::MAX) - 99;
+        assert!(matches!(w.add(&res), Err(Error::TooLarge)));
+        assert!(matches!(w.copy_from(&mut pkg, &entry), Err(Error::TooLarge)));
+        assert!(w.is_empty());
+        // El recurso entra justo, pero ya no queda lugar para el índice.
+        w.pos -= 1;
+        w.add(&res).unwrap();
+        assert!(matches!(w.finish(), Err(Error::TooLarge)));
+    }
+
+    #[test]
+    fn absurd_resource_count_is_an_error() {
+        let path = temp_path("absurd_count.package");
+        let mut w = PackageWriter::new();
+        w.add(RawResource::uncompressed(ResourceKey::new(1, 2, 3), vec![1; 10]));
+        w.write_to_path(&path).unwrap();
+        let mut data = fs::read(&path).unwrap();
+        data[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(&path, data).unwrap();
+        assert!(matches!(Package::open(&path), Err(Error::BadIndex(m)) if m.contains("4294967295")));
     }
 
     #[test]
