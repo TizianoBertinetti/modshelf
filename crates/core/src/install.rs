@@ -165,7 +165,11 @@ fn unzip(archive: &Path, dest: &Path) -> EditResult<()> {
             std::fs::create_dir_all(dir)?;
         }
         let mut f = std::fs::File::create(&out)?;
-        std::io::copy(&mut entry, &mut f)?;
+        // El tamaño lo declara el comprimido: si trae más que eso, se corta ahí.
+        let declared = entry.size();
+        if std::io::copy(&mut std::io::Read::take(&mut entry, declared + 1), &mut f)? > declared {
+            return Err(other("el comprimido está dañado: un archivo ocupa más de lo que dice"));
+        }
     }
     Ok(())
 }
@@ -310,6 +314,8 @@ pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditRe
         if !it.folder.is_empty() && (!is_safe_rel_path(&it.folder) || safe_join(mods, &it.folder).is_none()) {
             return Err(other(format!("carpeta no permitida: {}", it.folder)));
         }
+        // Ni enlaces en el camino: escribirían fuera de Mods.
+        crate::history::target(mods, &rel_join(&it.folder, &it.name))?;
         if FileKind::of(&it.name) == FileKind::Script && depth(&it.folder) > crate::SCRIPT_MAX_DEPTH {
             return Err(other(format!("{}: el juego no carga scripts a más de {} carpeta dentro de Mods", it.name, crate::SCRIPT_MAX_DEPTH)));
         }
@@ -322,6 +328,7 @@ pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditRe
     for it in items {
         let mut rel = rel_join(&it.folder, &it.name);
         let mut target = mods.join(&rel);
+        let mut replace = false;
         if target.exists() {
             // Dos archivos de la misma tanda con el mismo destino: el segundo no reemplaza al
             // primero, porque lo que se guarda en la copia tiene que ser lo que ya estaba en Mods.
@@ -344,24 +351,24 @@ pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditRe
                         n += 1;
                     }
                 }
-                OnExisting::Replace => {
-                    let d = dir.get_or_insert_with(|| crate::edit::new_backup_dir(backup_root));
-                    let b = crate::edit::rel_in(d, &rel);
-                    if let Err(e) = crate::edit::move_file(&target, &b) {
-                        undo(&out);
-                        return Err(e.into());
-                    }
-                    out.replaced.push((rel.clone(), b));
-                }
+                OnExisting::Replace => replace = true,
             }
         }
+        // El nuevo se arma completo al lado y recién entonces sale el original.
+        let mut tmp = target.as_os_str().to_owned();
+        tmp.push(".modshelf-tmp");
+        let tmp = PathBuf::from(tmp);
         let step = (|| -> std::io::Result<u64> {
             if let Some(d) = target.parent() {
                 std::fs::create_dir_all(d)?;
             }
-            let mut tmp = target.as_os_str().to_owned();
-            tmp.push(".modshelf-tmp");
             let n = std::fs::copy(&it.from, &tmp)?;
+            if replace {
+                let d = dir.get_or_insert_with(|| crate::edit::new_backup_dir(backup_root));
+                let b = crate::edit::rel_in(d, &rel);
+                crate::edit::move_file(&target, &b)?;
+                out.replaced.push((rel.clone(), b));
+            }
             std::fs::rename(&tmp, &target)?;
             Ok(n)
         })();
@@ -371,6 +378,7 @@ pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditRe
                 out.created.push(rel);
             }
             Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
                 undo(&out);
                 return Err(e.into());
             }
@@ -484,6 +492,49 @@ mod tests {
         crate::edit::undo_change(&mods, &r.replaced, &r.created, &d.join("bk")).unwrap();
         assert_eq!(std::fs::read(mods.join("CC/x.package")).unwrap(), b"ORIGINAL");
         assert!(!mods.join("CC/X (2).package").exists());
+    }
+
+    #[test]
+    fn a_failed_replacement_never_moves_the_original() {
+        let d = dir("failed_replace");
+        let mods = d.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("x.package"), b"ORIGINAL").unwrap();
+        let item = |from: PathBuf| InstallItem { from, folder: String::new(), name: "x.package".into(), on_existing: OnExisting::Replace };
+
+        // El nuevo no se puede leer: el original ni se movió (no hay carpeta de copias).
+        assert!(install(&mods, &[item(d.join("no-esta.package"))], &d.join("bk")).is_err());
+        assert_eq!(std::fs::read(mods.join("x.package")).unwrap(), b"ORIGINAL");
+        assert!(!d.join("bk").exists());
+
+        // El original está tomado por otro programa: no queda el temporal en Mods.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::write(d.join("nuevo.package"), b"v2").unwrap();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(mods.join("x.package")).unwrap();
+            assert!(install(&mods, &[item(d.join("nuevo.package"))], &d.join("bk")).is_err());
+            drop(held);
+            assert_eq!(std::fs::read(mods.join("x.package")).unwrap(), b"ORIGINAL");
+            assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn links_inside_mods_are_refused() {
+        let d = dir("links");
+        let (mods, outside) = (d.join("Mods"), d.join("Afuera"));
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(d.join("x.package"), b"nuevo").unwrap();
+        // Una junction se crea sin permisos de administrador.
+        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(mods.join("CC")).arg(&outside).output().unwrap();
+        assert!(ok.status.success());
+        let item = InstallItem { from: d.join("x.package"), folder: "CC".into(), name: "x.package".into(), on_existing: OnExisting::Replace };
+        assert!(install(&mods, &[item], &d.join("bk")).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        std::fs::remove_dir(mods.join("CC")).unwrap();
     }
 
     #[test]

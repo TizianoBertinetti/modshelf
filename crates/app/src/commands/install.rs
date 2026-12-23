@@ -57,9 +57,14 @@ pub async fn prepare_install(
     let _ = std::fs::remove_dir_all(&staging);
     let st = staging.clone();
     let ins = inputs.clone();
-    let staged =
-        blocking(move || Ok(s4core::install::stage(&ins, &st, &s4core::install::Tools::detect())?))
-            .await?;
+    let staged = blocking(move || {
+        s4core::install::stage(&ins, &st, &s4core::install::Tools::detect()).map_err(|e| {
+            // Lo que se llegó a descomprimir puede ocupar varios GB: no queda en el disco.
+            let _ = std::fs::remove_dir_all(&st);
+            e.into()
+        })
+    })
+    .await?;
 
     // Qué hay en cada .package (para sugerir carpeta).
     let infos: Vec<Option<s4core::PackageIndex>> = {

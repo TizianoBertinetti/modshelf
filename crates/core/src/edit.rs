@@ -181,11 +181,17 @@ pub fn remove_items(path: &Path, rel: &str, roots: &[ResourceKey], backup_root: 
         }
     };
 
-    let backup = backup_path(backup_root, rel);
-    move_file(path, &backup)?;
-    let size_after = if remaining == 0 {
-        // No quedó nada: el archivo sale de Mods (el original está en la copia).
+    // No quedó nada: el archivo sale de Mods. El temporal vacío se borra antes de tocar el original:
+    // si algo lo tiene tomado (un antivirus), el cambio falla sin haber movido nada.
+    if remaining == 0 {
         std::fs::remove_file(&tmp)?;
+    }
+    let backup = backup_path(backup_root, rel);
+    if let Err(e) = move_file(path, &backup) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    let size_after = if remaining == 0 {
         0
     } else {
         if let Err(e) = std::fs::rename(&tmp, path) {
@@ -274,7 +280,10 @@ pub fn set_random(path: &Path, rel: &str, roots: &[ResourceKey], allow: bool, ba
         })));
     }
     let backup = backup_path(backup_root, rel);
-    move_file(path, &backup)?;
+    if let Err(e) = move_file(path, &backup) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = move_file(&backup, path);
         let _ = std::fs::remove_file(&tmp);
@@ -898,6 +907,46 @@ mod tests {
         assert_eq!(keys, vec![11, 2, 3, 99]);
         // La copia es el archivo original, completo.
         assert_eq!(Package::open(&r.backup).unwrap().entries().len(), 6);
+    }
+
+    /// Abre un archivo sin permitir que otro lo borre o lo mueva, como hace un antivirus.
+    #[cfg(windows)]
+    fn hold(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_file_never_takes_the_original_out_of_mods() {
+        let d = dir("remove_locked");
+        let (mods, bk) = (d.join("Mods"), d.join("backups"));
+        std::fs::create_dir_all(&mods).unwrap();
+        // Un archivo con un solo ítem: al quitarlo queda vacío.
+        let (file, tmp) = (mods.join("Uno.package"), mods.join("Uno.package.modshelf-tmp"));
+        let key = ResourceKey::new(CASP_TYPE, 0, 10);
+        let mut w = PackageWriter::new();
+        w.add(RawResource::uncompressed(key, casp("Ana_yfTop", &[])));
+        w.write_to_path(&file).unwrap();
+
+        // El temporal está tomado: no se puede borrar.
+        std::fs::write(&tmp, b"").unwrap();
+        let held = hold(&tmp);
+        assert!(remove_items(&file, "Uno.package", &[key], &bk).is_err());
+        assert!(file.is_file(), "el original tiene que seguir en Mods");
+        drop(held);
+
+        // El original está tomado: no se puede mover, y el temporal no queda dando vueltas.
+        let (file, tmp) = (mods.join("Dos.package"), mods.join("Dos.package.modshelf-tmp"));
+        let (a, _) = sample(&file);
+        let held = hold(&file);
+        assert!(remove_items(&file, "Dos.package", &[a], &bk).is_err());
+        assert!(file.is_file() && !tmp.exists());
+        drop(held);
+
+        let r = remove_items(&mods.join("Uno.package"), "Uno.package", &[key], &bk).unwrap();
+        assert_eq!(r.size_after, 0);
+        assert!(!mods.join("Uno.package").exists() && r.backup.is_file());
     }
 
     #[test]
