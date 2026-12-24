@@ -122,7 +122,7 @@ cargo build --release -p modshelf
 .\target\release\modshelf.exe
 cargo test --workspace
 cargo clippy --workspace --all-targets
-node --test tests/ui/history.test.mjs
+node --test tests/ui/history.test.mjs tests/ui/tour.test.mjs
 ```
 
 Para probar sin tocar la carpeta real: `$env:MODSHELF_MODS="C:\ruta\a\una\copia\Mods"` antes de abrir la app.
