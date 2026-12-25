@@ -269,39 +269,61 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Cuáles de los ids de `wanted` aparecen en los archivos de datos de la entrada.
+/// Busca en los archivos de Tray los ids de los ítems de Mods.
 ///
 /// No hace falta entender todo el formato: se prueba cada posición como entero de 8 bytes y
 /// como varint, y solo se guardan los que coinciden con un ítem de Mods. Los ids menores
 /// a 2^32 se descartan porque coincidirían por azar.
-pub fn tray_refs(dir: &Path, entry: &TrayEntry, wanted: &HashMap<u64, Vec<ItemRef>>) -> Vec<u64> {
-    let mut ids = Vec::new();
-    let mut check = |v: u64| {
-        if v >> 32 != 0 && wanted.contains_key(&v) {
-            ids.push(v);
+pub struct RefFinder<'a> {
+    wanted: &'a HashMap<u64, Vec<ItemRef>>,
+    /// Un bit por cada resto posible: descarta casi todo sin buscar en `wanted`, que se consulta en cada byte.
+    sieve: Vec<u64>,
+}
+
+const SIEVE_BITS: u32 = 20;
+
+impl<'a> RefFinder<'a> {
+    pub fn new(wanted: &'a HashMap<u64, Vec<ItemRef>>) -> Self {
+        let mut sieve = vec![0u64; 1 << (SIEVE_BITS - 6)];
+        for id in wanted.keys() {
+            let slot = Self::slot(*id);
+            sieve[slot >> 6] |= 1 << (slot & 63);
         }
-    };
-    for name in &entry.files {
-        let lower = name.to_ascii_lowercase();
-        if !(lower.ends_with(".householdbinary") || lower.ends_with(".blueprint") || lower.ends_with(".room")) {
-            continue;
+        Self { wanted, sieve }
+    }
+
+    fn slot(id: u64) -> usize {
+        (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - SIEVE_BITS)) as usize
+    }
+
+    fn has(&self, id: u64) -> bool {
+        let slot = Self::slot(id);
+        id >> 32 != 0 && self.sieve[slot >> 6] >> (slot & 63) & 1 == 1 && self.wanted.contains_key(&id)
+    }
+
+    /// Los ids que aparecen en los archivos de datos de la entrada.
+    pub fn in_entry(&self, dir: &Path, entry: &TrayEntry) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for name in &entry.files {
+            let lower = name.to_ascii_lowercase();
+            if !(lower.ends_with(".householdbinary") || lower.ends_with(".blueprint") || lower.ends_with(".room")) {
+                continue;
+            }
+            let Ok(data) = std::fs::read(dir.join(name)) else { continue };
+            self.scan(&data, &mut ids);
         }
-        let Ok(b) = std::fs::read(dir.join(name)) else { continue };
-        for i in 0..b.len() {
-            if let Some(w) = b.get(i..i + 8) {
-                check(u64::from_le_bytes(w.try_into().unwrap()));
-            }
-            let mut j = i;
-            if let Some(v) = varint(&b, &mut j) {
-                if j - i >= 5 {
-                    check(v);
-                }
-            }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn scan(&self, b: &[u8], ids: &mut Vec<u64>) {
+        ids.extend(b.windows(8).map(|w| u64::from_le_bytes(w.try_into().unwrap())).filter(|&v| self.has(v)));
+        // Un varint de más de 32 bits ocupa cinco bytes o más: los primeros cuatro tienen el bit de «sigue»
+        for (i, _) in b.windows(4).enumerate().filter(|(_, w)| w.iter().all(|&c| c >= 0x80)) {
+            ids.extend(varint(b, &mut { i }).filter(|&v| self.has(v)));
         }
     }
-    ids.sort_unstable();
-    ids.dedup();
-    ids
 }
 
 /// Un Sim de una familia guardada, con sus atuendos.
@@ -531,6 +553,38 @@ mod tests {
         assert_eq!(e.sim_images, vec![Some("0x00000013!0x00000000c3d2d79b.sgi".to_string())]);
         assert_eq!(decode_image(&std::fs::read(d.join(e.image.as_ref().unwrap())).unwrap()).unwrap(), jpeg);
         let wanted = HashMap::from([(0xDEAD_BEEF_0000_0001, vec![(0, 0)]), (0xDEAD_BEEF_0000_0002, vec![(0, 1)])]);
-        assert_eq!(tray_refs(&d, e, &wanted), vec![0xDEAD_BEEF_0000_0001]);
+        assert_eq!(RefFinder::new(&wanted).in_entry(&d, e), vec![0xDEAD_BEEF_0000_0001]);
+    }
+
+    /// Contra la búsqueda más simple posible, con ids puestos al azar en las dos formas.
+    #[test]
+    fn encuentra_lo_mismo_que_probar_cada_byte() {
+        let mut seed = 9u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let ids: Vec<u64> = (0..300).map(|n| if n % 10 == 0 { next() >> 40 } else { next() >> (n % 25) }).collect();
+        let wanted: HashMap<u64, Vec<ItemRef>> = ids.iter().map(|&id| (id, vec![(0, 0)])).collect();
+        let mut data = Vec::new();
+        for (n, id) in ids.iter().enumerate().take(200) {
+            data.extend(next().to_le_bytes().iter().take(n % 8));
+            if n % 2 == 0 { data.extend(id.to_le_bytes()) } else { put_varint(&mut data, *id) }
+        }
+        let mut simple = Vec::new();
+        for i in 0..data.len() {
+            let whole = data.get(i..i + 8).map(|w| u64::from_le_bytes(w.try_into().unwrap()));
+            let mut j = i;
+            let small = varint(&data, &mut j).filter(|_| j - i >= 5);
+            simple.extend(whole.into_iter().chain(small).filter(|v| v >> 32 != 0 && wanted.contains_key(v)));
+        }
+        let mut found = Vec::new();
+        RefFinder::new(&wanted).scan(&data, &mut found);
+        simple.sort_unstable();
+        found.sort_unstable();
+        assert!(simple.len() > 150);
+        assert_eq!(found, simple);
     }
 }

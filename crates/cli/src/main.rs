@@ -504,10 +504,11 @@ fn tray_cmd(tray: &Path, mods: &Path, cache: Option<&Path>, show: usize) -> dbpf
     let t = Instant::now();
     let entries = tray::list_tray(tray);
     let instances = tray::item_instances(&lib);
+    let finder = tray::RefFinder::new(&instances);
     let mut used_any = std::collections::HashSet::new();
     let mut with_cc = 0;
     for e in &entries {
-        let refs = tray::tray_refs(tray, e, &instances);
+        let refs = finder.in_entry(tray, e);
         let used = tray::items_used(&refs, &instances);
         if !used.is_empty() {
             with_cc += 1;

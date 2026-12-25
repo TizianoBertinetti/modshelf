@@ -37,11 +37,30 @@ fn check_rels(root: &std::path::Path, rels: &[String]) -> AppResult<()> {
 }
 
 /// Vuelve a leer esos archivos en la biblioteca (los que ya no están se sacan).
+///
+/// La biblioteca se toma recién para aplicar: mientras se leen, las miniaturas siguen andando.
 pub(crate) fn refresh(state: &AppState, rels: &[String]) -> AppResult<LibraryDto> {
     state.open.close_all()?;
+    let changed = s4core::read_changed(&library_root(state)?, rels);
+    apply_refresh(state, changed)
+}
+
+/// Lo mismo desde un comando que todavía está en el hilo que atiende a la ventana.
+async fn refresh_apart(state: &AppState, rels: Vec<String>) -> AppResult<LibraryDto> {
+    state.open.close_all()?;
+    let root = library_root(state)?;
+    let changed = blocking(move || Ok(s4core::read_changed(&root, &rels))).await?;
+    apply_refresh(state, changed)
+}
+
+fn library_root(state: &AppState) -> AppResult<PathBuf> {
+    Ok(lock(&state.library)?.as_ref().ok_or("Todavía no se escaneó Mods")?.root.clone())
+}
+
+fn apply_refresh(state: &AppState, changed: Vec<s4core::Changed>) -> AppResult<LibraryDto> {
     let mut guard = lock(&state.library)?;
     let lib = guard.as_mut().ok_or("Todavía no se escaneó Mods")?;
-    s4core::update_files(lib, rels);
+    s4core::apply_changed(lib, changed);
     let dto = to_dto(lib, 0);
     if let Some(cache) = cache_path(&lib.root) {
         let copy = lib.clone();
@@ -102,7 +121,7 @@ pub async fn set_mods_enabled(
         format!("{} {what}", if on { "activar" } else { "desactivar" })
     });
     record(&state, label, Action::Enabled { steps: vec![Toggle { rels: rels.clone(), on: !on }] });
-    refresh(&state, &rels)
+    refresh_apart(&state, rels).await
 }
 
 // ---------------------------------------------------------------- Perfiles
@@ -248,7 +267,7 @@ pub async fn apply_profile(state: State<'_, AppState>, name: String) -> AppResul
     ps.active = Some(name);
     save_profiles(&state, &ps)?;
     let all: Vec<String> = enable.iter().chain(&disable).cloned().collect();
-    let library = refresh(&state, &all)?;
+    let library = refresh_apart(&state, all).await?;
     Ok(ProfileSwitch { library, enabled: enable, disabled: disable, missing })
 }
 
@@ -293,7 +312,7 @@ pub async fn remove_exact_duplicates(state: State<'_, AppState>) -> AppResult<Du
     let label = format!("sacar {}", plural(moved.len(), "copia exacta", "copias exactas"));
     record_restore(&state, label, &moved, &[]);
     let rels: Vec<String> = moved.iter().map(|(r, _)| r.clone()).collect();
-    let library = refresh(&state, &rels)?;
+    let library = refresh_apart(&state, rels).await?;
     Ok(DupRemoval {
         library,
         moved: moved.into_iter().map(|(r, b)| (r, b.display().to_string())).collect(),

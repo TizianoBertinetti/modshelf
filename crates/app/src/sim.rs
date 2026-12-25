@@ -213,32 +213,49 @@ pub fn mod_files(lib: &Library) -> Vec<ModFile> {
     lib.packages.iter().map(|f| (f.rel.clone(), f.index.size, f.index.modified)).collect()
 }
 
-static MODS_ASSETS: Mutex<Option<(PathBuf, u64, Arc<AssetIndex>)>> = Mutex::new(None);
+/// El índice armado y lo que se leyó de cada archivo, para no volver a abrir los que no cambiaron.
+struct ModsAssets {
+    root: PathBuf,
+    tag: u64,
+    index: Arc<AssetIndex>,
+    keys: HashMap<ModFile, Arc<[ResourceKey]>>,
+}
+
+static MODS_ASSETS: Mutex<Option<ModsAssets>> = Mutex::new(None);
 
 /// El índice de toda la carpeta Mods. Se arma la primera vez que hace falta leyendo solo el
-/// índice de cada archivo, y se rehace si alguno cambió, se movió o se renombró.
+/// índice de cada archivo; si alguno cambió, se movió o se renombró, se abre solo ese.
 pub fn mods_assets_in(root: &Path, files: &[ModFile]) -> Arc<AssetIndex> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     files.hash(&mut h);
     let tag = h.finish();
     let mut g = MODS_ASSETS.lock().unwrap();
-    if let Some((r, t, idx)) = g.as_ref() {
-        if r == root && *t == tag {
-            return idx.clone();
+    let known = match g.take() {
+        Some(old) if old.root == root && old.tag == tag => return g.insert(old).index.clone(),
+        Some(old) if old.root == root => old.keys,
+        _ => HashMap::new(),
+    };
+    let lists = s4core::in_parallel(files, |file| {
+        known.get(file).cloned().or_else(|| {
+            let pkg = Package::open(root.join(&file.0)).ok()?;
+            Some(pkg.entries().iter().map(|e| e.key).filter(|k| is_asset(k.type_id)).collect())
+        })
+    });
+    let mut index = AssetIndex::default();
+    let mut keys = HashMap::with_capacity(files.len());
+    for (p, (file, list)) in files.iter().zip(lists).enumerate() {
+        // El que no se pudo abrir no se recuerda: quizás otro programa lo tenía tomado
+        let Some(list) = list else { continue };
+        for k in list.iter() {
+            index.exact.insert(*k, p);
+            index.loose.entry((k.type_id, k.instance)).or_insert((p, *k));
         }
+        keys.insert(file.clone(), list);
     }
-    let mut idx = AssetIndex::default();
-    for (p, (rel, ..)) in files.iter().enumerate() {
-        let Ok(pkg) = Package::open(root.join(rel)) else { continue };
-        for e in pkg.entries().iter().filter(|e| is_asset(e.key.type_id)) {
-            idx.exact.insert(e.key, p);
-            idx.loose.entry((e.key.type_id, e.key.instance)).or_insert((p, e.key));
-        }
-    }
-    let idx = Arc::new(idx);
-    *g = Some((root.to_path_buf(), tag, idx.clone()));
-    idx
+    let index = Arc::new(index);
+    *g = Some(ModsAssets { root: root.to_path_buf(), tag, index: index.clone(), keys });
+    index
 }
 
 /// Un recurso de otro archivo de Mods (por clave, o por tipo e instancia si el grupo no está).

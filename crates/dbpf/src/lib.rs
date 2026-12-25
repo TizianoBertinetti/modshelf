@@ -27,7 +27,7 @@ mod types;
 mod writer;
 
 pub use casp::{age_gender_labels, body_type_name, parse_casp, CasLod, CasPart, CaspError, PARM_ALLOW_LIVE_RANDOM, PARM_ALLOW_RANDOM, CASP_TYPE, CAS_THUMB_TYPE, GEOM_TYPE};
-pub use geom::{parse_geom, GeomError, Mesh};
+pub use geom::{geom_triangles, parse_geom, GeomError, Mesh};
 pub use lrle::{decode_lrle, LRLE_TYPE};
 pub use bond::{parse_bond, parse_smod, BoneDelta, SimModifier, BOND_TYPE, DMAP_TYPE, SMOD_TYPE};
 pub use dmap::{parse_dmap, DeformerMap};

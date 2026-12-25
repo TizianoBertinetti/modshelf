@@ -53,10 +53,13 @@ pub async fn load_tray(state: State<'_, AppState>) -> AppResult<TrayDto> {
             Vec::new()
         };
         let instances = tray::item_instances(&lib);
+        let finder = tray::RefFinder::new(&instances);
+        let refs = s4core::in_parallel(&entries, |e| finder.in_entry(&dir, e));
         let entries = entries
             .into_iter()
-            .map(|e| {
-                let used = tray::items_used(&tray::tray_refs(&dir, &e, &instances), &instances);
+            .zip(refs)
+            .map(|(e, refs)| {
+                let used = tray::items_used(&refs, &instances);
                 TrayEntryDto {
                     id: format!("{:016x}", e.id),
                     kind: match e.kind {

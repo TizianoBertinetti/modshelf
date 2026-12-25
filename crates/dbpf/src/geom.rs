@@ -68,8 +68,45 @@ fn unwrap_rcol(data: &[u8]) -> Option<&[u8]> {
 }
 
 pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
-    let data = if data.starts_with(b"GEOM") { data } else { unwrap_rcol(data).ok_or(GeomError::NotGeom)? };
+    let data = geom_part(data)?;
     let mut r = R { b: data, p: 0 };
+    let tgi_start = skip_to_vertices(&mut r)?;
+    let (verts, fmt) = read_vertex_format(&mut r)?;
+    let (mut m, has_n, has_uv) = decode_vertices(&mut r, verts, &fmt)?;
+    if m.positions.len() != verts {
+        return Err(GeomError::Unsupported("vértices sin posición".into()));
+    }
+    read_indices(&mut r, &mut m)?;
+    finalize_mesh(&mut m, data, tgi_start, verts, has_n, has_uv)?;
+    Ok(m)
+}
+
+/// Cuántos triángulos tiene la malla, sin decodificar los vértices.
+pub fn geom_triangles(data: &[u8]) -> Result<usize, GeomError> {
+    let mut r = R { b: geom_part(data)?, p: 0 };
+    skip_to_vertices(&mut r)?;
+    let (verts, fmt) = read_vertex_format(&mut r)?;
+    r.take(verts * fmt.iter().map(|f| f.1).sum::<usize>())?;
+    let groups = r.u32()? as usize;
+    let mut indices = 0;
+    for _ in 0..groups.min(16) {
+        let per = r.u8()? as usize;
+        let count = r.u32()? as usize;
+        if !matches!(per, 2 | 4) {
+            return Err(GeomError::Unsupported(format!("índices de {per} bytes")));
+        }
+        r.take(count * per)?;
+        indices += count;
+    }
+    Ok(indices / 3)
+}
+
+fn geom_part(data: &[u8]) -> Result<&[u8], GeomError> {
+    if data.starts_with(b"GEOM") { Ok(data) } else { unwrap_rcol(data).ok_or(GeomError::NotGeom) }
+}
+
+/// Pasa el encabezado y devuelve dónde empieza el bloque de claves.
+fn skip_to_vertices(r: &mut R) -> Result<usize, GeomError> {
     if r.take(4)? != b"GEOM" {
         return Err(GeomError::NotGeom);
     }
@@ -83,14 +120,7 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
     }
     let _merge_group = r.u32()?;
     let _sort_order = r.u32()?;
-    let (verts, fmt) = read_vertex_format(&mut r)?;
-    let (mut m, has_n, has_uv) = decode_vertices(&mut r, verts, &fmt)?;
-    if m.positions.len() != verts {
-        return Err(GeomError::Unsupported("vértices sin posición".into()));
-    }
-    read_indices(&mut r, &mut m)?;
-    finalize_mesh(&mut m, data, tgi_start, verts, has_n, has_uv)?;
-    Ok(m)
+    Ok(tgi_start)
 }
 
 fn read_vertex_format(r: &mut R) -> Result<(usize, Vec<(u32, usize)>), GeomError> {
@@ -290,6 +320,11 @@ mod tests {
     #[test]
     fn reads_a_triangle() {
         let m = parse_geom(&triangle()).unwrap();
+        assert_eq!(geom_triangles(&triangle()), Ok(1));
+        // Cortado en cualquier punto antes de los índices, da error en vez de un número inventado
+        let whole = triangle();
+        assert!((0..whole.len()).all(|n| geom_triangles(&whole[..n]).is_err() || parse_geom(&whole[..n]).is_ok()));
+        assert_eq!(geom_triangles(b"DDS 1234"), Err(GeomError::NotGeom));
         assert_eq!(m.positions.len(), 3);
         assert_eq!(m.indices, vec![0, 1, 2]);
         assert_eq!(m.uvs[1], [1.0, 0.0]);

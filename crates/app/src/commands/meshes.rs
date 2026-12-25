@@ -1,10 +1,10 @@
 //! Recolores sin su malla: prendas de Mods cuya malla (GEOM) no está ni en su archivo, ni en
 //! otro archivo de Mods, ni en el juego. En el juego se ven invisibles o no aparecen. Solo lee.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use dbpf::{Package, ResourceKey, GEOM_TYPE};
+use dbpf::{IndexEntry, Package, ResourceKey, GEOM_TYPE};
 use s4core::ItemKind;
 use serde::Serialize;
 use tauri::State;
@@ -70,11 +70,12 @@ pub async fn missing_meshes(state: State<'_, AppState>) -> AppResult<Vec<NoMesh>
                         let mut v = Vec::new();
                         for job in part {
                             let Ok(mut pkg) = Package::open(&job.path) else { continue };
+                            let entries = by_key(&pkg);
                             let own: HashSet<(u32, u64)> =
                                 pkg.entries().iter().filter(|e| e.key.type_id == GEOM_TYPE).map(|e| (e.key.type_id, e.key.instance)).collect();
                             for key in &job.parts {
-                                let Some(e) = pkg.entries().iter().find(|e| e.key == *key).cloned() else { continue };
-                                let Ok(data) = pkg.read(&e) else { continue };
+                                let Some(e) = entries.get(key) else { continue };
+                                let Ok(data) = pkg.read(e) else { continue };
                                 let Ok(casp) = dbpf::parse_casp(&data) else { continue };
                                 let meshes = casp.best_meshes();
                                 // Sin malla propia (maquillaje, piel): no es un problema.
@@ -100,6 +101,11 @@ pub async fn missing_meshes(state: State<'_, AppState>) -> AppResult<Vec<NoMesh>
     .await
 }
 
+/// El índice del archivo por clave. Si una se repite, vale la primera.
+fn by_key(pkg: &Package) -> HashMap<ResourceKey, IndexEntry> {
+    pkg.entries().iter().rev().map(|e| (e.key, e.clone())).collect()
+}
+
 /* ------------------------------ Peso de cada prenda ------------------------------ */
 
 #[derive(Serialize)]
@@ -111,7 +117,7 @@ pub struct Weight {
 }
 
 /// Caché en disco: `ruta|fecha` → (clave, triángulos) de cada prenda del archivo.
-type WeightCache = std::collections::HashMap<String, Vec<(String, u32)>>;
+type WeightCache = HashMap<String, Vec<(String, u32)>>;
 
 fn weights_path(root: &std::path::Path) -> Option<PathBuf> {
     Some(crate::state::app_dir()?.join(format!("pesos-{}.json", crate::state::folder_tag(root))))
@@ -150,17 +156,19 @@ pub async fn mesh_weights(state: State<'_, AppState>) -> AppResult<Vec<Weight>> 
                         for (job, tag) in part {
                             let mut list = Vec::new();
                             if let Ok(mut pkg) = Package::open(&job.path) {
+                                let entries = by_key(&pkg);
+                                let meshes: HashMap<u64, IndexEntry> =
+                                    pkg.entries().iter().rev().filter(|e| e.key.type_id == GEOM_TYPE).map(|e| (e.key.instance, e.clone())).collect();
                                 for key in &job.parts {
                                     let tris = (|| {
-                                        let e = pkg.entries().iter().find(|e| e.key == *key)?.clone();
-                                        let casp = dbpf::parse_casp(&pkg.read(&e).ok()?).ok()?;
+                                        let casp = dbpf::parse_casp(&pkg.read(entries.get(key)?).ok()?).ok()?;
                                         let mut t = 0u32;
                                         for m in casp.best_meshes() {
                                             // Solo las mallas del propio archivo: las de otro creador o del
                                             // juego ya cuentan en su archivo (o no son de este CC).
-                                            let Some(g) = pkg.entries().iter().find(|e| e.key.type_id == m.type_id && e.key.instance == m.instance).cloned() else { continue };
-                                            if let Ok(mesh) = pkg.read(&g).map_err(|_| ()).and_then(|d| dbpf::parse_geom(&d).map_err(|_| ())) {
-                                                t += (mesh.indices.len() / 3) as u32;
+                                            let Some(g) = meshes.get(&m.instance).filter(|_| m.type_id == GEOM_TYPE) else { continue };
+                                            if let Some(n) = pkg.read(g).ok().and_then(|d| dbpf::geom_triangles(&d).ok()) {
+                                                t += n as u32;
                                             }
                                         }
                                         Some(t)

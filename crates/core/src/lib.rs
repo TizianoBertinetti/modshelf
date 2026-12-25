@@ -15,7 +15,7 @@ pub mod names;
 pub mod organize;
 pub mod tray;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -337,40 +337,116 @@ pub fn load_cached(mods: &Path, cache_path: &Path) -> Option<Library> {
 /// los que ya no existen se sacan, los nuevos se agregan en su lugar. Recalcula los conflictos.
 /// No guarda la caché: para eso está [`save_library_cache`].
 pub fn update_files(lib: &mut Library, rels: &[String]) {
-    for rel in rels {
-        let path = lib.root.join(rel);
-        let lower = rel.to_ascii_lowercase();
-        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file());
-        if lower.ends_with(".package") {
-            // Búsqueda lineal: el orden del Explorador no siempre coincide con el de texto.
-            let pos = lib.packages.iter().position(|p| p.rel.eq_ignore_ascii_case(rel)).ok_or_else(|| {
-                lib.packages.iter().position(|p| rel_key(&p.rel) > rel_key(rel)).unwrap_or(lib.packages.len())
+    let changed = read_changed(&lib.root, rels);
+    apply_changed(lib, changed);
+}
+
+/// Un archivo vuelto a leer. Sin contenido, ya no está.
+pub struct Changed {
+    rel: String,
+    now: Option<Now>,
+}
+
+enum Now {
+    Package(PackageIndex),
+    Script(u64),
+}
+
+/// Lee esos archivos en paralelo. No necesita la biblioteca: quien la tenga compartida la toma recién para aplicar.
+pub fn read_changed(root: &Path, rels: &[String]) -> Vec<Changed> {
+    let read = |rel: &String| {
+        let path = root.join(rel);
+        let now = std::fs::metadata(&path).ok().filter(|m| m.is_file()).and_then(|m| {
+            let lower = rel.to_ascii_lowercase();
+            if lower.ends_with(".package") {
+                let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                Some(Now::Package(index_package(&path, m.len(), modified)))
+            } else {
+                lower.ends_with(".ts4script").then(|| Now::Script(m.len()))
+            }
+        });
+        Changed { rel: rel.clone(), now }
+    };
+    in_parallel(rels, read)
+}
+
+/// Aplica `work` a cada elemento con varios hilos y devuelve los resultados en el mismo orden.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
+    std::thread::scope(|s| {
+        for _ in 0..default_workers().min(items.len()) {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let result = work(item);
+                done.lock().unwrap().push((i, result));
             });
-            match (meta, pos) {
-                (Some(m), pos) => {
-                    let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                    let file = PackageFile { rel: rel.clone(), index: index_package(&path, m.len(), modified) };
-                    match pos {
-                        Ok(i) => lib.packages[i] = file,
-                        Err(i) => lib.packages.insert(i, file),
-                    }
-                }
-                (None, Ok(i)) => {
-                    lib.packages.remove(i);
-                }
-                (None, Err(_)) => {}
-            }
-        } else if lower.ends_with(".ts4script") {
-            lib.scripts.retain(|s| &s.rel != rel);
-            if let Some(m) = meta {
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Pone en la biblioteca lo que devolvió [`read_changed`] y recalcula los conflictos.
+pub fn apply_changed(lib: &mut Library, changed: Vec<Changed>) {
+    lib.reindexed = changed.len();
+    let place: HashMap<String, usize> = lib.packages.iter().enumerate().map(|(i, p)| (p.rel.to_ascii_lowercase(), i)).collect();
+    let mut gone = HashSet::new();
+    let mut added: Vec<PackageFile> = Vec::new();
+    for Changed { rel, now } in changed {
+        let lower = rel.to_ascii_lowercase();
+        if lower.ends_with(".ts4script") {
+            lib.scripts.retain(|s| s.rel != rel);
+            if let Some(Now::Script(size)) = now {
                 let depth = rel.split('\\').count() - 1;
-                lib.scripts.push(ScriptFile { rel: rel.clone(), size: m.len(), depth });
-                lib.scripts.sort_by(|a, b| rel_key(&a.rel).cmp(&rel_key(&b.rel)));
+                lib.scripts.push(ScriptFile { rel, size, depth });
             }
+            continue;
+        }
+        match (now, place.get(&lower)) {
+            (Some(Now::Package(index)), Some(&i)) => {
+                gone.remove(&i);
+                lib.packages[i] = PackageFile { rel, index };
+            }
+            (Some(Now::Package(index)), None) => {
+                added.retain(|p| !p.rel.eq_ignore_ascii_case(&rel));
+                added.push(PackageFile { rel, index });
+            }
+            (_, Some(&i)) => {
+                gone.insert(i);
+            }
+            (_, None) => {}
         }
     }
+    lib.scripts.sort_by(|a, b| rel_key(&a.rel).cmp(&rel_key(&b.rel)));
+    let mut i = 0;
+    lib.packages.retain(|_| {
+        i += 1;
+        !gone.contains(&(i - 1))
+    });
+    insert_in_order(&mut lib.packages, added);
     lib.conflicts = find_conflicts(&lib.packages);
-    lib.reindexed = rels.len();
+}
+
+/// Cada archivo nuevo va antes del primero que le sigue. No se ordena toda la lista: el orden del Explorador no
+/// siempre coincide con el de texto.
+fn insert_in_order(packages: &mut Vec<PackageFile>, mut added: Vec<PackageFile>) {
+    if added.is_empty() {
+        return;
+    }
+    added.sort_by(|a, b| rel_key(&a.rel).cmp(&rel_key(&b.rel)));
+    let mut out = Vec::with_capacity(packages.len() + added.len());
+    let mut added = added.into_iter().peekable();
+    for p in packages.drain(..) {
+        while let Some(new) = added.next_if(|new| rel_key(&p.rel) > rel_key(&new.rel)) {
+            out.push(new);
+        }
+        out.push(p);
+    }
+    out.extend(added);
+    *packages = out;
 }
 
 /// Después de mover archivos dentro de Mods (mismo contenido, otra ruta): cambia las rutas
@@ -474,6 +550,39 @@ mod tests {
         assert!(lib.conflicts.is_empty());
         assert_eq!(lib.scripts.len(), 1);
         assert_eq!(lib.scripts[0].depth, 1);
+    }
+
+    #[test]
+    fn muchos_cambios_juntos_dejan_lo_mismo_que_escanear_de_nuevo() {
+        let d = std::env::temp_dir().join("s4core-lib").join("muchos");
+        let _ = std::fs::remove_dir_all(&d);
+        let mods = d.join("Mods");
+        for n in 0..40u64 {
+            pkg(&mods.join(format!("{}\\m{n:02}.package", ["A", "B", "C"][n as usize % 3])), n);
+        }
+        let mut lib = scan(&mods, None, &|_, _| {});
+        let mut rels: Vec<String> = Vec::new();
+        // Salen los pares, cambian algunos impares y aparecen otros en carpetas nuevas y viejas
+        for n in 0..40u64 {
+            let rel = format!("{}\\m{n:02}.package", ["A", "B", "C"][n as usize % 3]);
+            if n % 2 == 0 {
+                std::fs::remove_file(mods.join(&rel)).unwrap();
+            } else {
+                pkg(&mods.join(&rel), 1);
+            }
+            rels.push(rel);
+            let new = format!("{}\\n{n:02}.package", ["A", "AA", "D"][n as usize % 3]);
+            pkg(&mods.join(&new), n);
+            rels.push(new);
+        }
+        rels.push("no-existe.package".into());
+        rels.reverse();
+        update_files(&mut lib, &rels);
+        let full = scan(&mods, None, &|_, _| {});
+        let view = |l: &Library| l.packages.iter().map(|p| (p.rel.clone(), p.index.size, p.index.modified)).collect::<Vec<_>>();
+        assert_eq!(view(&lib), view(&full));
+        assert_eq!((lib.packages.len(), lib.conflicts.len()), (60, full.conflicts.len()));
+        assert_eq!(lib.reindexed, rels.len());
     }
 
     #[test]
