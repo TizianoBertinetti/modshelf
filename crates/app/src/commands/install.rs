@@ -30,6 +30,8 @@ pub struct InstallRowDto {
     pub update: bool,
     pub items: usize,
     pub category: String,
+    /// El `.package` no se puede leer: el juego tampoco lo va a cargar.
+    pub broken: bool,
 }
 
 #[derive(Serialize)]
@@ -207,6 +209,7 @@ pub async fn prepare_install(
             update,
             items,
             category,
+            broken: info.is_some_and(|i| i.error.is_some()),
         });
     }
     let mut folders: Vec<String> = lib

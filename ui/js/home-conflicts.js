@@ -19,7 +19,7 @@ function homeSimple(att) {
   const fresh = (CT.dl || []).filter(d => !d.installed).length;
   let rootFiles = 0;
   D.merges.forEach(m => { if (!m.folder.includes("/")) rootFiles++; });
-  return `<div class="simple"><div class="page-head"><h1>Tu carpeta Mods</h1><p class="sub">${its.length.toLocaleString("es")} prendas y objetos de ${creators.toLocaleString("es")} creadores · ${fmt(modsTotal())}</p></div>
+  return `<div class="simple"><div class="page-head"><h1>Tu carpeta Mods</h1><p class="sub">${its.length.toLocaleString("es")} ${its.length === 1 ? "prenda u objeto" : "prendas y objetos"} de ${creators.toLocaleString("es")} ${creators === 1 ? "creador" : "creadores"} · ${fmt(modsTotal())}</p></div>
    <section class="hs-hero ${att.length ? "warn" : "ok"}"><span class="hs-ico" aria-hidden="true"></span><div class="hs-txt"><h2>${att.length ? `Hay ${plural(att.length, "cosa para revisar", "cosas para revisar")}` : "Todo en orden"}</h2><p>${att.length ? "Nada grave: tu juego sigue funcionando, pero conviene mirarlas." : "No encontramos nada roto ni repetido en tu carpeta Mods."}</p></div><button class="btn primary" data-sug="lib">Ver mi biblioteca</button></section>
    ${att.length ? `<section class="panel todo">${att.map((a, i) => `<div class="att"><span class="dot" style="color:var(--${a.c === "red" ? "danger" : a.c})"></span><div><div class="t">${esc(a.st || a.t)}</div><div class="d">${esc(a.sd || a.d)}</div></div><button class="btn sm" data-att="${i}">${esc(a.sb || a.b)}</button></div>`).join("")}</section>` : ""}
    <h2 class="h2">Sugerencias</h2><div class="sugs">

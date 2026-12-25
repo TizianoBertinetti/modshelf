@@ -19,7 +19,7 @@ export async function startInstallReal(paths) {
   hooks.go?.("install");
   try {
     const plan = await TAURI.core.invoke("prepare_install", { paths });
-    store.IN = { ...plan, choice: Object.fromEntries(plan.rows.map(r => [r.id, { on: true, folder: r.folder, onExisting: r.update ? "replace" : "keepBoth" }])), busy: false };
+    store.IN = { ...plan, choice: Object.fromEntries(plan.rows.map(r => [r.id, { on: !r.broken, folder: r.folder, onExisting: r.update ? "replace" : "keepBoth" }])), busy: false };
   } catch (e) { store.IN = null; toast("No se pudo preparar: " + e); }
   if (S.view === "install") hooks.renderView?.(true);
 }
@@ -46,7 +46,7 @@ export function renderInstall(focusSel) {
      return `<tr>
       <td><input type="checkbox" data-on="${r.id}" ${c.on ? "checked" : ""} aria-label="Instalar ${esc(r.name)}" style="accent-color:var(--accent)"></td>
       <td><div class="mono" style="font-size:.9rem;word-break:break-all">${esc(r.name)}</div><div class="muted" style="font-size:.85rem">${esc(r.source)}${r.inner !== r.name ? " › " + esc(r.inner) : ""} · ${fmt(r.size)}</div></td>
-      <td>${r.kind === "script" ? '<span class="tag blue">Script</span>' : '<span class="tag purple">Package</span>'}${r.update ? ' <span class="tag green">Actualización</span>' : ""}<div class="muted" style="font-size:.85rem;margin-top:3px">${r.items ? `${plural(r.items, "ítem", "ítems")}${r.category ? " · " + esc(r.category) : ""}` : r.kind === "package" ? "Sin ítems de CC (tuning u otros)" : ""}</div></td>
+      <td>${r.kind === "script" ? '<span class="tag blue">Script</span>' : '<span class="tag purple">Package</span>'}${r.update ? ' <span class="tag green">Actualización</span>' : ""}${r.broken ? ' <span class="tag red">Dañado</span>' : ""}<div class="muted" style="font-size:.85rem;margin-top:3px">${r.items ? `${plural(r.items, "ítem", "ítems")}${r.category ? " · " + esc(r.category) : ""}` : r.broken ? "No se puede leer: volvé a bajarlo" : r.kind === "package" ? "Sin ítems de CC (tuning u otros)" : ""}</div></td>
       <td><div style="display:flex;gap:6px;align-items:center"><span class="muted" style="font-size:.9rem">Mods\\</span><input class="input" list="instFolders" data-dest="${r.id}" value="${esc(c.folder)}" placeholder="(directo en Mods)" style="flex:1;min-width:200px" ${c.on ? "" : "disabled"}></div>
        ${r.update ? `<select class="select" data-ex="${r.id}" style="margin-top:6px;min-width:220px" ${c.on ? "" : "disabled"}><option value="replace" ${c.onExisting === "replace" ? "selected" : ""}>Reemplazar el que está</option><option value="keepBoth" ${c.onExisting === "keepBoth" ? "selected" : ""}>Dejar los dos</option><option value="skip" ${c.onExisting === "skip" ? "selected" : ""}>No instalar este</option></select>` : ""}
        <div class="${deep ? "depth-bad" : "muted"}" style="font-size:.85rem;margin-top:3px">${deep ? `Profundidad ${fdepth(c.folder)}: tiene que ser ${L.scriptMaxDepth} como máximo` : esc(c.folder === r.folder ? r.reason : "Elegido por vos")}</div></td></tr>`;
