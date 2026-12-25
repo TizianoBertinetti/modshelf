@@ -52,6 +52,9 @@ pub async fn load_cached(state: State<'_, AppState>) -> AppResult<Option<Library
     Ok(Some(dto))
 }
 
+/// De a un refresco: mientras corre, la biblioteca está prestada y otro la encontraría vacía.
+static REFRESHING: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+
 /// Después de un cambio: vuelve a leer solo esos archivos (rutas relativas a Mods).
 #[tauri::command]
 pub async fn refresh_files(
@@ -62,6 +65,7 @@ pub async fn refresh_files(
     if rels.iter().any(|r| !s4core::is_safe_rel_path(r)) {
         return Err("Ruta no permitida".into());
     }
+    let _turn = REFRESHING.lock().await;
     lock(&state.open)?.clear();
     let start = std::time::Instant::now();
     let mut lib = lock(&state.library)?

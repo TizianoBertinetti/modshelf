@@ -233,6 +233,10 @@ pub fn list_tray(dir: &Path) -> Vec<TrayEntry> {
         }
         for (t, name) in own {
             let slot = ((t >> 4) as usize).saturating_sub(1);
+            // El número sale del nombre del archivo; una familia tiene como mucho 8 Sims
+            if slot >= 64 {
+                continue;
+            }
             if e.sim_images.len() <= slot {
                 e.sim_images.resize(slot + 1, None);
             }
@@ -512,6 +516,8 @@ mod tests {
         std::fs::write(d.join("0x12345603!0x000000000000002a.hhi"), &img).unwrap();
 
         std::fs::write(d.join("0x00000013!0x00000000c3d2d79b.sgi"), &img).unwrap();
+        // Un número absurdo en el nombre no puede pedir gigas de memoria
+        std::fs::write(d.join("0xfffffff3!0x00000000c3d2d79b.sgi"), &img).unwrap();
         let list = list_tray(&d);
         assert_eq!(list.len(), 1);
         let e = &list[0];

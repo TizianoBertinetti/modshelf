@@ -73,8 +73,10 @@ async function doInstallReal() {
   if (blocked() || IN.busy) return;
   const b = $("#doInstall"); IN.busy = true; b.disabled = true; b.textContent = "Instalando…";
   const choices = IN.rows.filter(r => IN.choice[r.id].on).map(r => ({ id: r.id, folder: IN.choice[r.id].folder, name: r.name, onExisting: IN.choice[r.id].onExisting }));
+  let installed = false;
   try {
     const r = await TAURI.core.invoke("run_install", { choices });
+    installed = true;
     store.IN = null; changed();
     // Si no se instaló nada (todo salteado) no hay cambio que anotar.
     const canUndo = r.created.length || r.moved.length ? await recorded() : false;
@@ -86,6 +88,7 @@ async function doInstallReal() {
     } else hooks.go?.("explorer");
     toast(`Listo: ${plural(r.created.length, "archivo instalado", "archivos instalados")} (${fmt(r.bytes)})${r.moved.length ? `, ${plural(r.moved.length, "actualizado", "actualizados")}` : ""}${r.skipped ? `, ${r.skipped} sin instalar` : ""}`, { undo: canUndo });
   } catch (e) {
+    if (installed) return toast("Se instaló, pero no se pudo actualizar la lista: " + e);
     IN.busy = false;
     if (document.contains(b)) { b.disabled = false; b.textContent = "Instalar"; }
     toast("No se pudo instalar: " + e);

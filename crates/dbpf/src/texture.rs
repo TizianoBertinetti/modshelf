@@ -146,6 +146,9 @@ fn decode_rle2(d: &[u8]) -> Result<Image, TextureError> {
     if mips == 0 || width == 0 || height == 0 {
         return Err(TextureError::Truncated);
     }
+    if width > 8192 || height > 8192 {
+        return Err(TextureError::Unsupported(format!("{width}x{height}")));
+    }
     // Cabecera de cada nivel: comandos, y las secciones 2, 3, 0 y 1.
     let mip = |i: usize, f: usize| -> Result<usize, TextureError> { Ok(u32_at(d, 16 + i * 20 + f * 4)? as usize) };
     let (cmd_start, mut o2, mut o3, mut o0, mut o1) = (mip(0, 0)?, mip(0, 1)?, mip(0, 2)?, mip(0, 3)?, mip(0, 4)?);
@@ -403,6 +406,15 @@ mod tests {
         let img = decode_texture(IMG_TYPE, &d).unwrap();
         assert_eq!(&img.rgba[0..4], &[255, 0, 0, 255]);
         assert_eq!(img.rgba[4 * 4 + 3], 0, "el segundo bloque es transparente");
+    }
+
+    #[test]
+    fn rle2_rejects_absurd_dimensions() {
+        let mut d = b"DXT5RLE2".to_vec();
+        d.extend([0xFF; 4]);
+        d.extend(1u16.to_le_bytes());
+        d.resize(64, 0);
+        assert!(matches!(decode_texture(RLE2_TYPE, &d), Err(TextureError::Unsupported(_))));
     }
 
     #[test]

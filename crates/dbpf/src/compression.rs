@@ -50,8 +50,14 @@ impl Compression {
     }
 }
 
+/// Ningún recurso del juego se acerca: más que esto es un archivo dañado o hecho para agotar la memoria.
+const MAX_RESOURCE: u64 = 512 * 1024 * 1024;
+
 /// Descomprime `data` y comprueba que el resultado mida `expected_len` bytes.
 pub fn decompress(data: &[u8], compression: Compression, expected_len: u64) -> Result<Vec<u8>> {
+    if compression != Compression::Deleted && expected_len > MAX_RESOURCE {
+        return Err(Error::BadCompressedData(format!("dice ocupar {expected_len} bytes")));
+    }
     let out = match compression {
         Compression::None => data.to_vec(),
         Compression::Deleted => return Ok(Vec::new()),
