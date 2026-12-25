@@ -19,7 +19,7 @@ import {
   openMerge, openFolder, renderExplorer, renderTree, renderLocation, renderTools,
   renderPills, renderList, layout, drawVisible, paintSel, renderInsp, stepActive,
   updateSelbar, wireSelbar, selectedIds, rememberView, restoreView, rememberSel,
-  restoreSel, detText, detAsked, setDetLast, wireTreeEvents, wireDetailsEvents,
+  restoreSel, detText, detAsked, setDetLast, detailsLoadStart, detailsLoadEnd, wireTreeEvents, wireDetailsEvents,
 } from "./explorer.js";
 import { renderHome, renderConflicts } from "./home-conflicts.js";
 import { renderInstall, wireNativeDrop } from "./install.js";
@@ -45,7 +45,7 @@ function refreshChrome() {
   $$(".nav").forEach(n => { const on = n.dataset.go === S.view || (S.view === "install" && n.dataset.go === "tools"); n.classList.toggle("on", on); n.setAttribute("aria-current", on ? "page" : "false"); });
   let ib = "";
   if (S.gameOpen) ib += `<div class="infobar danger" role="alert"><span class="dot"></span><b>Los Sims 4 está abierto.</b> Mientras el juego corre no se pueden modificar archivos de Mods: las acciones que escriben están deshabilitadas.</div>`;
-  if (store.L && store.L.pending) ib += `<div class="infobar"><span class="dot"></span>Leyendo las prendas y objetos de cada archivo (<span id="detTxt">${detText()}</span>). Ya podés usar la app: los archivos que faltan aparecen sin sus ítems, y los de la carpeta que abras se leen primero.</div>`;
+  if (store.L && store.L.pending) ib += `<div class="infobar"><span class="dot"></span><div>Leyendo las prendas y objetos de cada archivo (<span id="detTxt">${detText()}</span>). Ya podés usar la app: los archivos que faltan aparecen sin sus ítems, y los de la carpeta que abras se leen primero.</div></div>`;
   if (S.checking) ib += `<div class="infobar"><span class="dot"></span>Revisando si algo cambió en Mods desde la última vez (<span id="checkTxt">${S.checking.t ? `${S.checking.d.toLocaleString("es")} de ${S.checking.t.toLocaleString("es")} archivos` : "empezando"}</span>). Ya podés mirar y buscar; los cambios se habilitan al terminar.</div>`;
   if (S.cacheDirty && !S.gameOpen) ib += `<div class="infobar warn"><span class="dot"></span>Cambiaste mods: borrá <span class="mono">localthumbcache.package</span> (${fmt(S.cacheSize)}) para que el juego regenere las miniaturas.<button class="btn sm" data-write id="clearCache">Borrar caché</button></div>`;
   if (S.update) ib += `<div class="infobar"><span class="dot"></span>Hay una versión nueva de Modshelf (${esc(S.update.version)}).<button class="btn sm" id="updSee">Ver</button><button class="btn sm ghost" id="updLater">Ahora no</button></div>`;
@@ -181,6 +181,7 @@ async function boot(rescan, quiet) {
     else { $("#bootBar").style.transform = `scaleX(${t ? Math.min(1, d / t) : 0})`; $("#bootS").textContent = `${d.toLocaleString("es")} de ${t.toLocaleString("es")} archivos`; }
   });
   try {
+    detailsLoadStart();
     const lib = await TAURI.core.invoke("load_library");
     try { S.cacheSize = await TAURI.core.invoke("thumb_cache_size"); } catch {}
     const view = (rescan || bg) && D.root ? rememberView() : null, s = bg ? rememberSel() : null;
@@ -205,7 +206,7 @@ async function boot(rescan, quiet) {
   } catch (err) {
     if (bg) { S.checking = null; refreshChrome(); toast("No se pudo revisar Mods: " + err); }
     else { bootEl.classList.add("err"); $("#bootT").textContent = "No se pudo leer la carpeta Mods"; $("#bootS").textContent = String(err); bootActions(bootEl); }
-  } finally { un(); }
+  } finally { un(); detailsLoadEnd(); }
 }
 
 /* Si no se pudo leer Mods al abrir (por ejemplo, una PC sin el juego o con Mods en otro lado),

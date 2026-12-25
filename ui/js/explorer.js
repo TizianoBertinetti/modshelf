@@ -618,6 +618,11 @@ export function restoreSel(s) {
 let detLast = 0, detTimer = null;
 export const detAsked = new Set();
 export function setDetLast(v) { detLast = v; }
+/* Con pocos archivos la lectura de prendas termina antes de que la ventana reciba la lista: el aviso de
+ * «terminó» llega sin nada que actualizar y no se repite, así que se guarda hasta que la lista esté. */
+let detFinished = false, detLoading = true;
+export function detailsLoadStart() { detLoading = true; detFinished = false; }
+export function detailsLoadEnd() { detLoading = false; if (detFinished && store.L?.pending) pullDetails(); }
 export function detText() {
   const d = S.det; if (!d) return "empezando";
   const gb = b => (b / 1073741824).toLocaleString("es", { maximumFractionDigits: 1 });
@@ -650,7 +655,10 @@ async function pullDetails() {
 export function wireDetailsEvents() {
   if (!TAURI) return;
   TAURI.event.listen("details-progress", e => {
-    const p = e.payload; S.det = p;
+    const p = e.payload;
+    if (p.finished) detFinished = true;
+    if (detLoading) return;
+    S.det = p;
     const el = $("#detTxt"); if (el) el.textContent = detText();
     const here = S.loc.type === "folder" ? S.loc.path : S.loc.type === "merge" ? D.merges.get(S.loc.id)?.folder : null;
     if (S.loc.type === "cat" && !detTimer) detTimer = setTimeout(pullDetails, Math.max(1500, 8000 - (Date.now() - detLast)));
