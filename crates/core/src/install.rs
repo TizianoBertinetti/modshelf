@@ -231,36 +231,48 @@ pub fn stage(inputs: &[PathBuf], staging: &Path, tools: &Tools) -> EditResult<Ve
         }
         let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let lower = name.to_ascii_lowercase();
-        let ext = lower.rsplit('.').next().unwrap_or("");
+        let ext = lower.rsplit_once('.').map_or("", |(_, ext)| ext);
         if matches!(ext, "zip" | "rar" | "7z") {
             let dest = staging.join(format!("{i}"));
-            std::fs::create_dir_all(&dest)?;
-            match ext {
-                "zip" => unzip(input, &dest)?,
-                "rar" => run_tool(tools.unrar.as_deref().ok_or_else(|| other("Para abrir .rar hace falta WinRAR instalado."))?, input, &dest)?,
-                _ => run_tool(tools.seven.as_deref().ok_or_else(|| other("Para abrir .7z hace falta WinRAR o 7-Zip instalado."))?, input, &dest)?,
-            }
-            // Las herramientas externas ya controlan las rutas, pero se comprueba igual.
-            let canon = dest.canonicalize()?;
-            let mut found = Vec::new();
-            walk(&dest, &dest, i, &mut found)?;
-            let mut total = 0u64;
-            for f in &found {
-                total = total.checked_add(f.size).ok_or_else(|| other("el comprimido ocupa demasiado al descomprimirlo"))?;
-                if total > MAX_UNPACKED {
-                    return Err(other("el comprimido ocupa demasiado al descomprimirlo"));
-                }
-                if !f.path.canonicalize()?.starts_with(&canon) {
-                    return Err(other("el comprimido tiene una ruta no permitida"));
-                }
-            }
-            out.extend(found);
+            stage_archive(input, ext, &dest, i, tools, &mut out)?;
         } else {
             let size = std::fs::metadata(input)?.len();
             out.push(Staged { source: i, path: input.clone(), inner: name.clone(), size, kind: FileKind::of(&name) });
         }
     }
     Ok(out)
+}
+
+fn stage_archive(
+    input: &Path,
+    ext: &str,
+    dest: &Path,
+    source: usize,
+    tools: &Tools,
+    out: &mut Vec<Staged>,
+) -> EditResult<()> {
+    std::fs::create_dir_all(dest)?;
+    match ext {
+        "zip" => unzip(input, dest)?,
+        "rar" => run_tool(tools.unrar.as_deref().ok_or_else(|| other("Para abrir .rar hace falta WinRAR instalado."))?, input, dest)?,
+        _ => run_tool(tools.seven.as_deref().ok_or_else(|| other("Para abrir .7z hace falta WinRAR o 7-Zip instalado."))?, input, dest)?,
+    }
+    // Las herramientas externas ya controlan las rutas, pero se comprueba igual.
+    let canon = dest.canonicalize()?;
+    let mut found = Vec::new();
+    walk(dest, dest, source, &mut found)?;
+    let mut total = 0u64;
+    for f in &found {
+        total = total.checked_add(f.size).ok_or_else(|| other("el comprimido ocupa demasiado al descomprimirlo"))?;
+        if total > MAX_UNPACKED {
+            return Err(other("el comprimido ocupa demasiado al descomprimirlo"));
+        }
+        if !f.path.canonicalize()?.starts_with(&canon) {
+            return Err(other("el comprimido tiene una ruta no permitida"));
+        }
+    }
+    out.extend(found);
+    Ok(())
 }
 
 /// Qué hacer si el destino ya existe.
@@ -305,8 +317,37 @@ pub fn depth(folder: &str) -> usize {
     folder.split(['\\', '/']).filter(|s| !s.is_empty()).count()
 }
 
+struct ResolvedDest {
+    rel: String,
+    target: PathBuf,
+    replace: bool,
+}
+
 /// Copia cada archivo a su destino. Si algo falla, se deshace lo hecho.
 pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditResult<InstallOutcome> {
+    validate_install_items(mods, items)?;
+    let mut out = InstallOutcome::default();
+    let mut dir: Option<PathBuf> = None;
+    for it in items {
+        let Some(dest) = resolve_destination(mods, it, &out.created) else {
+            out.skipped += 1;
+            continue;
+        };
+        match copy_into_mods(&it.from, &dest, backup_root, &mut dir, &mut out.replaced) {
+            Ok(n) => {
+                out.bytes += n;
+                out.created.push(dest.rel);
+            }
+            Err(e) => {
+                let _ = crate::edit::undo_change(mods, &out.replaced, &out.created, backup_root);
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn validate_install_items(mods: &Path, items: &[InstallItem]) -> EditResult<()> {
     for it in items {
         if !is_safe_file_name(&it.name) {
             return Err(other(format!("nombre no permitido: {}", it.name)));
@@ -320,71 +361,68 @@ pub fn install(mods: &Path, items: &[InstallItem], backup_root: &Path) -> EditRe
             return Err(other(format!("{}: el juego no carga scripts a más de {} carpeta dentro de Mods", it.name, crate::SCRIPT_MAX_DEPTH)));
         }
     }
-    let mut out = InstallOutcome::default();
-    let mut dir: Option<PathBuf> = None;
-    let undo = |out: &InstallOutcome| {
-        let _ = crate::edit::undo_change(mods, &out.replaced, &out.created, backup_root);
-    };
-    for it in items {
-        let mut rel = rel_join(&it.folder, &it.name);
-        let mut target = mods.join(&rel);
-        let mut replace = false;
-        if target.exists() {
-            // Dos archivos de la misma tanda con el mismo destino: el segundo no reemplaza al
-            // primero, porque lo que se guarda en la copia tiene que ser lo que ya estaba en Mods.
-            let lower = rel.to_lowercase();
-            let on_existing = match it.on_existing {
-                OnExisting::Replace if out.created.iter().any(|c| c.to_lowercase() == lower) => OnExisting::KeepBoth,
-                other => other,
-            };
-            match on_existing {
-                OnExisting::Skip => {
-                    out.skipped += 1;
-                    continue;
+    Ok(())
+}
+
+fn resolve_destination(mods: &Path, it: &InstallItem, created: &[String]) -> Option<ResolvedDest> {
+    let mut rel = rel_join(&it.folder, &it.name);
+    let mut target = mods.join(&rel);
+    let mut replace = false;
+    if target.exists() {
+        // Dos archivos de la misma tanda con el mismo destino: el segundo no reemplaza al
+        // primero, porque lo que se guarda en la copia tiene que ser lo que ya estaba en Mods.
+        let lower = rel.to_lowercase();
+        let on_existing = match it.on_existing {
+            OnExisting::Replace if created.iter().any(|c| c.to_lowercase() == lower) => OnExisting::KeepBoth,
+            other => other,
+        };
+        match on_existing {
+            OnExisting::Skip => return None,
+            OnExisting::KeepBoth => {
+                // Sin extensión no se agrega el punto: Windows no acepta nombres que terminen así.
+                let (stem, ext) = it.name.rfind('.').map_or((it.name.as_str(), ""), |dot| it.name.split_at(dot));
+                let mut n = 2;
+                while target.exists() {
+                    rel = rel_join(&it.folder, &format!("{stem} ({n}){ext}"));
+                    target = mods.join(&rel);
+                    n += 1;
                 }
-                OnExisting::KeepBoth => {
-                    let (stem, ext) = it.name.rsplit_once('.').unwrap_or((&it.name, ""));
-                    let mut n = 2;
-                    while target.exists() {
-                        rel = rel_join(&it.folder, &format!("{stem} ({n}).{ext}"));
-                        target = mods.join(&rel);
-                        n += 1;
-                    }
-                }
-                OnExisting::Replace => replace = true,
             }
-        }
-        // El nuevo se arma completo al lado y recién entonces sale el original.
-        let mut tmp = target.as_os_str().to_owned();
-        tmp.push(".modshelf-tmp");
-        let tmp = PathBuf::from(tmp);
-        let step = (|| -> std::io::Result<u64> {
-            if let Some(d) = target.parent() {
-                std::fs::create_dir_all(d)?;
-            }
-            let n = std::fs::copy(&it.from, &tmp)?;
-            if replace {
-                let d = dir.get_or_insert_with(|| crate::edit::new_backup_dir(backup_root));
-                let b = crate::edit::rel_in(d, &rel);
-                crate::edit::move_file(&target, &b)?;
-                out.replaced.push((rel.clone(), b));
-            }
-            std::fs::rename(&tmp, &target)?;
-            Ok(n)
-        })();
-        match step {
-            Ok(n) => {
-                out.bytes += n;
-                out.created.push(rel);
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                undo(&out);
-                return Err(e.into());
-            }
+            OnExisting::Replace => replace = true,
         }
     }
-    Ok(out)
+    Some(ResolvedDest { rel, target, replace })
+}
+
+fn copy_into_mods(
+    from: &Path,
+    dest: &ResolvedDest,
+    backup_root: &Path,
+    dir: &mut Option<PathBuf>,
+    replaced: &mut Vec<(String, PathBuf)>,
+) -> std::io::Result<u64> {
+    // El nuevo se arma completo al lado y recién entonces sale el original.
+    let mut tmp = dest.target.as_os_str().to_owned();
+    tmp.push(".modshelf-tmp");
+    let tmp = PathBuf::from(tmp);
+    let step = (|| -> std::io::Result<u64> {
+        if let Some(d) = dest.target.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let n = std::fs::copy(from, &tmp)?;
+        if dest.replace {
+            let d = dir.get_or_insert_with(|| crate::edit::new_backup_dir(backup_root));
+            let b = crate::edit::rel_in(d, &dest.rel);
+            crate::edit::move_file(&dest.target, &b)?;
+            replaced.push((dest.rel.clone(), b));
+        }
+        std::fs::rename(&tmp, &dest.target)?;
+        Ok(n)
+    })();
+    if step.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    step
 }
 
 #[cfg(test)]
@@ -460,6 +498,11 @@ mod tests {
         let r = install(&mods, &items, &d.join("bk")).unwrap();
         assert_eq!(std::fs::read(mods.join("CC/Viejo.package")).unwrap(), b"version 2");
         assert_eq!(std::fs::read(mods.join("CC/Dos (2).package")).unwrap(), b"nuevo");
+        // Un archivo sin extensión también puede quedar al lado del que ya estaba
+        std::fs::write(mods.join("CC/LEEME"), b"viejo").unwrap();
+        let no_ext = [InstallItem { from: src.join("Dos.package"), folder: "CC".into(), name: "LEEME".into(), on_existing: OnExisting::KeepBoth }];
+        install(&mods, &no_ext, &d.join("bk")).unwrap();
+        assert_eq!(std::fs::read(mods.join("CC/LEEME (2)")).unwrap(), b"nuevo");
         assert_eq!(r.created.len(), 3);
         assert_eq!(r.replaced.len(), 1);
         crate::edit::undo_change(&mods, &r.replaced, &r.created, &d.join("bk")).unwrap();

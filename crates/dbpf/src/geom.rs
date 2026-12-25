@@ -87,6 +87,17 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
     }
     let _merge_group = r.u32()?;
     let _sort_order = r.u32()?;
+    let (verts, fmt) = read_vertex_format(&mut r)?;
+    let (mut m, has_n, has_uv) = decode_vertices(&mut r, verts, &fmt)?;
+    if m.positions.len() != verts {
+        return Err(GeomError::Unsupported("vértices sin posición".into()));
+    }
+    read_indices(&mut r, &mut m)?;
+    finalize_mesh(&mut m, data, tgi_start, verts, has_n, has_uv)?;
+    Ok(m)
+}
+
+fn read_vertex_format(r: &mut R) -> Result<(usize, Vec<(u32, usize)>), GeomError> {
     let verts = r.u32()? as usize;
     let formats = r.u32()? as usize;
     if formats > 32 || verts > 2_000_000 {
@@ -99,14 +110,18 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
         let size = r.u8()? as usize;
         fmt.push((usage, size));
     }
+    Ok((verts, fmt))
+}
+
+fn decode_vertices(r: &mut R, verts: usize, fmt: &[(u32, usize)]) -> Result<(Mesh, bool, bool), GeomError> {
     let stride: usize = fmt.iter().map(|f| f.1).sum();
     let block = r.take(verts * stride)?;
     let mut m = Mesh::default();
     let (mut has_n, mut has_uv) = (false, false);
     for v in block.chunks_exact(stride.max(1)).take(verts) {
         let mut o = 0;
-        let mut seen_uv = false;
-        for &(usage, size) in &fmt {
+        let mut uv_sets = 0;
+        for &(usage, size) in fmt {
             let e = &v[o..o + size];
             match (usage, size) {
                 (1, 12) => {
@@ -118,16 +133,17 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
                     m.normals.push([n[0], n[1], n[2]]);
                     has_n = true;
                 }
-                // Puede haber más de un juego de UV: el primero es el de la textura.
-                (3, 8) if !seen_uv => {
-                    let t: Vec<f32> = f32s(e, 2).collect();
-                    m.uvs.push([t[0], t[1]]);
-                    seen_uv = true;
-                    has_uv = true;
-                }
+                // Puede haber varios juegos de UV: el primero es el de la textura, el segundo el de
+                // las formas del cuerpo y los demás no se usan.
                 (3, 8) => {
                     let t: Vec<f32> = f32s(e, 2).collect();
-                    m.uv1.push([t[0], t[1]]);
+                    match uv_sets {
+                        0 => m.uvs.push([t[0], t[1]]),
+                        1 => m.uv1.push([t[0], t[1]]),
+                        _ => {}
+                    }
+                    uv_sets += 1;
+                    has_uv = true;
                 }
                 (7, 4) => m.tags.push(u32::from_le_bytes(e.try_into().unwrap())),
                 (4, 4) => m.bones.push([e[0], e[1], e[2], e[3]]),
@@ -141,9 +157,10 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
             o += size;
         }
     }
-    if m.positions.len() != verts {
-        return Err(GeomError::Unsupported("vértices sin posición".into()));
-    }
+    Ok((m, has_n, has_uv))
+}
+
+fn read_indices(r: &mut R, m: &mut Mesh) -> Result<(), GeomError> {
     let groups = r.u32()? as usize;
     for _ in 0..groups.min(16) {
         let per = r.u8()? as usize;
@@ -155,6 +172,17 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
             n => return Err(GeomError::Unsupported(format!("índices de {n} bytes"))),
         }
     }
+    Ok(())
+}
+
+fn finalize_mesh(
+    m: &mut Mesh,
+    data: &[u8],
+    tgi_start: usize,
+    verts: usize,
+    has_n: bool,
+    has_uv: bool,
+) -> Result<(), GeomError> {
     if m.indices.iter().any(|&i| i as usize >= verts) {
         return Err(GeomError::Unsupported("triángulos fuera de rango".into()));
     }
@@ -176,9 +204,9 @@ pub fn parse_geom(data: &[u8]) -> Result<Mesh, GeomError> {
         m.uvs = vec![[0.0, 0.0]; verts];
     }
     if !has_n {
-        m.normals = smooth_normals(&m);
+        m.normals = smooth_normals(m);
     }
-    Ok(m)
+    Ok(())
 }
 
 /// La lista de huesos (cantidad y hashes u32) termina donde empieza el bloque de claves (en la
@@ -230,18 +258,23 @@ mod tests {
 
     /// Un triángulo con posición, normal y UV, como lo escribe Sims 4 Studio.
     pub fn triangle() -> Vec<u8> {
+        triangle_with(&[(3, 1, 8)], |p| vec![p[0], p[1]])
+    }
+
+    /// Igual, con otros datos por vértice después de la posición y la normal.
+    fn triangle_with(extra: &[(u32, u32, u8)], values: impl Fn([f32; 3]) -> Vec<f32>) -> Vec<u8> {
         let mut d = b"GEOM".to_vec();
-        for v in [14u32, 0, 0, 0, 0, 0, 3, 3] {
-            d.extend(v.to_le_bytes()); // versión, tgi, tgi, shader 0, merge, sort, 3 vértices, 3 formatos
+        for v in [14u32, 0, 0, 0, 0, 0, 3, 2 + extra.len() as u32] {
+            d.extend(v.to_le_bytes()); // versión, tgi, tgi, shader 0, merge, sort, 3 vértices, formatos
         }
-        for (usage, ty, size) in [(1u32, 1u32, 12u8), (2, 1, 12), (3, 1, 8)] {
+        for &(usage, ty, size) in [(1u32, 1u32, 12u8), (2, 1, 12)].iter().chain(extra) {
             d.extend(usage.to_le_bytes());
             d.extend(ty.to_le_bytes());
             d.push(size);
         }
         let verts = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         for p in verts {
-            for x in p.iter().chain([0.0f32, 0.0, 1.0].iter()).chain([p[0], p[1]].iter()) {
+            for x in p.iter().chain([0.0f32, 0.0, 1.0].iter()).chain(values(p).iter()) {
                 d.extend(x.to_le_bytes());
             }
         }
@@ -261,6 +294,18 @@ mod tests {
         assert_eq!(m.indices, vec![0, 1, 2]);
         assert_eq!(m.uvs[1], [1.0, 0.0]);
         assert_eq!(m.normals[0], [0.0, 0.0, 1.0]);
+    }
+
+    /// Algunas mallas traen tres juegos de UV: el tercero no puede hacer perder el segundo ni las
+    /// marcas, que son los que aplican la forma del cuerpo.
+    #[test]
+    fn a_third_uv_set_does_not_drop_the_second() {
+        let tag = f32::from_bits(7);
+        let data = triangle_with(&[(3, 1, 8), (3, 1, 8), (3, 1, 8), (7, 3, 4)], |p| vec![p[0], p[1], 0.5, 0.25, 9.0, 9.0, tag]);
+        let m = parse_geom(&data).unwrap();
+        assert_eq!(m.uvs[1], [1.0, 0.0]);
+        assert_eq!(m.uv1, vec![[0.5, 0.25]; 3]);
+        assert_eq!(m.tags, vec![7; 3]);
     }
 
     #[test]

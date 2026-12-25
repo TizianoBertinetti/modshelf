@@ -110,31 +110,54 @@ pub fn index_package(path: &Path, size: u64, modified: u64) -> PackageIndex {
     out
 }
 
+struct Thumbnails {
+    cas_best: HashMap<u64, ResourceKey>,
+    cas_all: HashMap<u64, Vec<ResourceKey>>,
+    obj: HashMap<u64, Vec<ResourceKey>>,
+}
+
 fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey>>> {
     let mut pkg = Package::open(path)?;
     let entries: Vec<IndexEntry> = pkg.entries().to_vec();
     out.resource_count = entries.len() as u32;
     let sizes: HashMap<ResourceKey, u32> = entries.iter().map(|e| (e.key, e.disk_size)).collect();
+    let thumbs = collect_thumbnails(&entries, &sizes);
+    let mut builders = index_casps(&mut pkg, &entries, &sizes, &thumbs, out);
+    index_objects(&entries, &sizes, &thumbs.obj, &mut builders);
+    let (lists, refcount) = finalize_builders(builders, &sizes, out);
+    collect_loose_and_keys(&entries, &refcount, out);
+    Ok(lists)
+}
 
+fn collect_thumbnails(entries: &[IndexEntry], sizes: &HashMap<ResourceKey, u32>) -> Thumbnails {
     // Miniaturas por instancia: la de CAS comparte instancia con su CASP.
-    let mut cas_thumbs: HashMap<u64, ResourceKey> = HashMap::new();
-    let mut all_cas_thumbs: HashMap<u64, Vec<ResourceKey>> = HashMap::new();
-    let mut obj_thumbs: HashMap<u64, Vec<ResourceKey>> = HashMap::new();
-    for e in &entries {
+    let mut cas_best: HashMap<u64, ResourceKey> = HashMap::new();
+    let mut cas_all: HashMap<u64, Vec<ResourceKey>> = HashMap::new();
+    let mut obj: HashMap<u64, Vec<ResourceKey>> = HashMap::new();
+    for e in entries {
         match e.key.type_id {
             CAS_THUMB_TYPE => {
-                all_cas_thumbs.entry(e.key.instance).or_default().push(e.key);
+                cas_all.entry(e.key.instance).or_default().push(e.key);
                 // Se prefiere la de mayor tamaño entre los grupos (0x2, 0x102…).
-                let slot = cas_thumbs.entry(e.key.instance).or_insert(e.key);
+                let slot = cas_best.entry(e.key.instance).or_insert(e.key);
                 if sizes[slot] < e.disk_size {
                     *slot = e.key;
                 }
             }
-            OBJ_THUMB_TYPE => obj_thumbs.entry(e.key.instance).or_default().push(e.key),
+            OBJ_THUMB_TYPE => obj.entry(e.key.instance).or_default().push(e.key),
             _ => {}
         }
     }
+    Thumbnails { cas_best, cas_all, obj }
+}
 
+fn index_casps(
+    pkg: &mut Package,
+    entries: &[IndexEntry],
+    sizes: &HashMap<ResourceKey, u32>,
+    thumbs: &Thumbnails,
+    out: &mut PackageIndex,
+) -> Vec<Builder> {
     let mut groups: HashMap<GroupKey, usize> = HashMap::new();
     let mut builders: Vec<Builder> = Vec::new();
 
@@ -149,7 +172,7 @@ fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey
                 continue;
             }
         };
-        let thumb = cas_thumbs.get(&e.key.instance).copied();
+        let thumb = thumbs.cas_best.get(&e.key.instance).copied();
         let mut meshes: Vec<ResourceKey> =
             part.tgi_list.iter().filter(|k| k.type_id == GEOM_TYPE && sizes.contains_key(k)).copied().collect();
         meshes.sort();
@@ -164,8 +187,7 @@ fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey
         res.extend(part.tgi_list.iter().filter(|k| sizes.contains_key(k)));
         res.extend(thumb);
         // Todas las miniaturas de la instancia (todos los grupos), no solo la elegida.
-        res.extend(all_cas_thumbs.get(&e.key.instance).into_iter().flatten());
-
+        res.extend(thumbs.cas_all.get(&e.key.instance).into_iter().flatten());
 
         match groups.get(&gk) {
             Some(&i) => {
@@ -198,7 +220,15 @@ fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey
             }
         }
     }
+    builders
+}
 
+fn index_objects(
+    entries: &[IndexEntry],
+    sizes: &HashMap<ResourceKey, u32>,
+    obj_thumbs: &HashMap<u64, Vec<ResourceKey>>,
+    builders: &mut Vec<Builder>,
+) {
     // Objetos: OBJD con su COBJ y miniaturas de la misma instancia.
     let cobjs: HashMap<u64, ResourceKey> =
         entries.iter().filter(|c| c.key.type_id == COBJ_TYPE).map(|c| (c.key.instance, c.key)).collect();
@@ -225,7 +255,13 @@ fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey
             resources: res,
         });
     }
+}
 
+fn finalize_builders(
+    mut builders: Vec<Builder>,
+    sizes: &HashMap<ResourceKey, u32>,
+    out: &mut PackageIndex,
+) -> (Vec<Vec<ResourceKey>>, HashMap<ResourceKey, u32>) {
     // Cuántos ítems usan cada recurso.
     let mut refcount: HashMap<ResourceKey, u32> = HashMap::new();
     for b in &mut builders {
@@ -248,8 +284,11 @@ fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey
             b.item
         })
         .collect();
+    (lists, refcount)
+}
 
-    for e in &entries {
+fn collect_loose_and_keys(entries: &[IndexEntry], refcount: &HashMap<ResourceKey, u32>, out: &mut PackageIndex) {
+    for e in entries {
         if !refcount.contains_key(&e.key) {
             *out.loose.entry(e.key.type_id).or_default() += 1;
         }
@@ -259,7 +298,6 @@ fn fill(path: &Path, out: &mut PackageIndex) -> dbpf::Result<Vec<Vec<ResourceKey
     }
     out.keys.sort();
     out.keys.dedup();
-    Ok(lists)
 }
 
 /// Lectura rápida: solo la cabecera y el índice del archivo (dos lecturas). Alcanza para

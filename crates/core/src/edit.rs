@@ -14,6 +14,14 @@ use dbpf::{copy_filtered, IndexEntry, Package, ResourceKey};
 
 use crate::index::index_with_resources;
 
+mod conflict;
+mod merge;
+mod move_items;
+
+pub use conflict::{drop_keys, DropOutcome};
+pub use merge::{merge, plan_merge, DupGroup, MergeInput, MergeOutcome};
+pub use move_items::{move_items, MoveOutcome};
+
 #[derive(Debug)]
 pub enum EditError {
     /// Un ítem pedido ya no está en el archivo (cambió desde el último escaneo).
@@ -127,17 +135,23 @@ pub fn backup_path(backup_root: &Path, rel: &str) -> PathBuf {
 }
 
 /// Ítems elegidos de un archivo y sus recursos.
-struct Selection {
+pub(super) struct Selection {
     /// Recursos que salen del archivo: los de los ítems que ningún ítem que queda usa.
-    gone: HashSet<ResourceKey>,
+    pub(super) gone: HashSet<ResourceKey>,
     /// Todos los recursos de los ítems elegidos (incluye los compartidos).
-    all: HashSet<ResourceKey>,
-    items: usize,
-    shared: usize,
+    pub(super) all: HashSet<ResourceKey>,
+    pub(super) items: usize,
+    pub(super) shared: usize,
+}
+
+pub(super) fn tmp_path(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".modshelf-tmp");
+    PathBuf::from(tmp)
 }
 
 /// Busca los ítems cuyo recurso raíz es `roots` (cualquiera de sus swatches).
-fn select_items(path: &Path, roots: &[ResourceKey]) -> EditResult<Selection> {
+pub(super) fn select_items(path: &Path, roots: &[ResourceKey]) -> EditResult<Selection> {
     let (index, lists) = index_with_resources(path)?;
     let wanted: HashSet<ResourceKey> = roots.iter().copied().collect();
     let mut found = HashSet::new();
@@ -216,53 +230,9 @@ pub struct RandomChange {
 /// (bits `AllowForRandom` y `AllowForLiveRandom` de cada CASP, en todos sus colores).
 /// El original queda completo en `backup`; el resto del archivo se copia tal cual.
 pub fn set_random(path: &Path, rel: &str, roots: &[ResourceKey], allow: bool, backup_root: &Path) -> EditResult<RandomChange> {
-    let (index, _) = index_with_resources(path)?;
-    let wanted: HashSet<ResourceKey> = roots.iter().copied().collect();
-    let mut casps: HashSet<ResourceKey> = HashSet::new();
-    for item in &index.items {
-        if item.swatches.iter().any(|s| wanted.contains(&s.casp)) {
-            casps.extend(item.swatches.iter().map(|s| s.casp));
-        }
-    }
-    if let Some(missing) = roots.iter().find(|k| !casps.contains(k)) {
-        return Err(EditError::ItemNotFound(*missing));
-    }
-    let bits = dbpf::PARM_ALLOW_RANDOM | dbpf::PARM_ALLOW_LIVE_RANDOM;
-
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".modshelf-tmp");
-    let tmp = PathBuf::from(tmp);
-    let write = || -> EditResult<(usize, usize)> {
-        let mut pkg = Package::open(path)?;
-        let entries: Vec<IndexEntry> =
-            pkg.entries().iter().filter(|e| e.compression != dbpf::Compression::Deleted).cloned().collect();
-        let mut w = dbpf::StreamWriter::create(&tmp)?;
-        let (mut changed, mut unreadable) = (0, 0);
-        for e in &entries {
-            if casps.contains(&e.key) {
-                let mut data = pkg.read(e)?;
-                // Solo si se entendió toda la estructura: si no, la posición podría no ser la correcta.
-                let off = dbpf::parse_casp(&data).ok().filter(|c| c.fully_parsed).and_then(|c| c.parm_flags_offset);
-                if off.is_none() {
-                    unreadable += 1;
-                }
-                if let Some(off) = off {
-                    let old = data[off];
-                    let new = if allow { old | bits } else { old & !bits };
-                    if new != old {
-                        data[off] = new;
-                        changed += 1;
-                        w.add(&dbpf::RawResource::compressed(e.key, &data))?;
-                        continue;
-                    }
-                }
-            }
-            w.copy_from(&mut pkg, e)?;
-        }
-        w.finish()?;
-        Ok((changed, unreadable))
-    };
-    let (changed, unreadable) = match write() {
+    let casps = collect_random_casps(path, roots)?;
+    let tmp = tmp_path(path);
+    let (changed, unreadable) = match rewrite_random_flags(path, &casps, allow, &tmp) {
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -290,6 +260,58 @@ pub fn set_random(path: &Path, rel: &str, roots: &[ResourceKey], allow: bool, ba
         return Err(e.into());
     }
     Ok(RandomChange { changed, backup })
+}
+
+fn collect_random_casps(path: &Path, roots: &[ResourceKey]) -> EditResult<HashSet<ResourceKey>> {
+    let (index, _) = index_with_resources(path)?;
+    let wanted: HashSet<ResourceKey> = roots.iter().copied().collect();
+    let mut casps: HashSet<ResourceKey> = HashSet::new();
+    for item in &index.items {
+        if item.swatches.iter().any(|s| wanted.contains(&s.casp)) {
+            casps.extend(item.swatches.iter().map(|s| s.casp));
+        }
+    }
+    if let Some(missing) = roots.iter().find(|k| !casps.contains(k)) {
+        return Err(EditError::ItemNotFound(*missing));
+    }
+    Ok(casps)
+}
+
+fn rewrite_random_flags(
+    path: &Path,
+    casps: &HashSet<ResourceKey>,
+    allow: bool,
+    tmp: &Path,
+) -> EditResult<(usize, usize)> {
+    let bits = dbpf::PARM_ALLOW_RANDOM | dbpf::PARM_ALLOW_LIVE_RANDOM;
+    let mut pkg = Package::open(path)?;
+    let entries: Vec<IndexEntry> =
+        pkg.entries().iter().filter(|e| e.compression != dbpf::Compression::Deleted).cloned().collect();
+    let mut w = dbpf::StreamWriter::create(tmp)?;
+    let (mut changed, mut unreadable) = (0, 0);
+    for e in &entries {
+        if casps.contains(&e.key) {
+            let mut data = pkg.read(e)?;
+            // Solo si se entendió toda la estructura: si no, la posición podría no ser la correcta.
+            let off = dbpf::parse_casp(&data).ok().filter(|c| c.fully_parsed).and_then(|c| c.parm_flags_offset);
+            if off.is_none() {
+                unreadable += 1;
+            }
+            if let Some(off) = off {
+                let old = data[off];
+                let new = if allow { old | bits } else { old & !bits };
+                if new != old {
+                    data[off] = new;
+                    changed += 1;
+                    w.add(&dbpf::RawResource::compressed(e.key, &data))?;
+                    continue;
+                }
+            }
+        }
+        w.copy_from(&mut pkg, e)?;
+    }
+    w.finish()?;
+    Ok((changed, unreadable))
 }
 
 /// Lugar en `dir` para apartar lo que hay hoy en `rel`, sin pisar un `.deshecho` anterior.
@@ -321,63 +343,6 @@ fn move_back(done: &[(PathBuf, PathBuf)]) {
     }
 }
 
-// ---------------------------------------------------------------- Combinar
-
-/// Claves que están en más de un archivo de los que se van a combinar, agrupadas por
-/// el conjunto de archivos que las tienen (índices en la lista de entrada).
-#[derive(Debug, Clone, PartialEq)]
-pub struct DupGroup {
-    pub files: Vec<usize>,
-    pub keys: Vec<ResourceKey>,
-}
-
-/// Archivo que participa en una combinación.
-#[derive(Debug, Clone)]
-pub struct MergeInput {
-    pub path: PathBuf,
-    /// Relativa a Mods.
-    pub rel: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct MergeOutcome {
-    pub resources: usize,
-    pub size: u64,
-    /// Copias de recursos repetidos que no entraron.
-    pub dropped_duplicates: usize,
-    /// Archivos que salieron de Mods: (ruta relativa, copia de seguridad).
-    pub moved: Vec<(String, PathBuf)>,
-    /// Archivo nuevo creado (ruta relativa), si el destino no existía.
-    pub created: Vec<String>,
-}
-
-/// Lee solo los índices y devuelve las claves repetidas entre archivos.
-pub fn plan_merge(inputs: &[PathBuf]) -> EditResult<Vec<DupGroup>> {
-    let mut owners: std::collections::HashMap<ResourceKey, Vec<usize>> = std::collections::HashMap::new();
-    for (i, path) in inputs.iter().enumerate() {
-        let pkg = Package::open(path)?;
-        for e in pkg.entries().iter().filter(|e| e.compression != dbpf::Compression::Deleted) {
-            let v = owners.entry(e.key).or_default();
-            if v.last() != Some(&i) {
-                v.push(i);
-            }
-        }
-    }
-    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<ResourceKey>> = std::collections::BTreeMap::new();
-    for (k, files) in owners {
-        if files.len() > 1 {
-            groups.entry(files).or_default().push(k);
-        }
-    }
-    Ok(groups
-        .into_iter()
-        .map(|(files, mut keys)| {
-            keys.sort();
-            DupGroup { files, keys }
-        })
-        .collect())
-}
-
 /// Carpeta nueva y única para las copias de un cambio.
 pub(crate) fn new_backup_dir(backup_root: &Path) -> PathBuf {
     let base = backup_root.join(stamp());
@@ -396,109 +361,6 @@ pub(crate) fn rel_in(dir: &Path, rel: &str) -> PathBuf {
         p.push(part);
     }
     p
-}
-
-/// Combina `inputs` en `target`. Si `target_exists`, `inputs[0]` es el destino y se reescribe;
-/// si no, se crea. Cuando una clave está en varios archivos, gana el elegido en `winners`
-/// para ese grupo de archivos (como lo devolvió [`plan_merge`]) o, si no se eligió, el primero.
-/// Todos los archivos de entrada salen de Mods a la carpeta de copias.
-pub fn merge(
-    inputs: &[MergeInput],
-    target: &MergeInput,
-    target_exists: bool,
-    winners: &[(Vec<usize>, usize)],
-    backup_root: &Path,
-) -> EditResult<MergeOutcome> {
-    let other = |msg: &str| EditError::Io(std::io::Error::other(msg.to_string()));
-    if inputs.len() < 2 {
-        return Err(other("hacen falta al menos dos archivos para combinar"));
-    }
-    let unique: HashSet<&Path> = inputs.iter().map(|i| i.path.as_path()).collect();
-    if unique.len() != inputs.len() {
-        return Err(other("un archivo aparece dos veces"));
-    }
-    if target_exists && inputs[0].path != target.path {
-        return Err(other("el destino tiene que ser el primer archivo"));
-    }
-    if !target_exists && target.path.exists() {
-        return Err(other("ya existe un archivo con ese nombre en la carpeta"));
-    }
-
-    // Dueño de cada clave.
-    let groups = plan_merge(&inputs.iter().map(|i| i.path.clone()).collect::<Vec<_>>())?;
-    let mut owner: std::collections::HashMap<ResourceKey, usize> = std::collections::HashMap::new();
-    let mut dropped = 0;
-    for g in &groups {
-        let w = winners.iter().find(|(files, _)| files == &g.files).map_or(g.files[0], |(_, w)| *w);
-        if !g.files.contains(&w) {
-            return Err(other("la versión elegida no está entre los archivos del grupo"));
-        }
-        for k in &g.keys {
-            owner.insert(*k, w);
-        }
-        dropped += g.keys.len() * (g.files.len() - 1);
-    }
-
-    if let Some(dir) = target.path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut tmp = target.path.as_os_str().to_owned();
-    tmp.push(".modshelf-tmp");
-    let tmp = PathBuf::from(tmp);
-    let written = (|| -> EditResult<usize> {
-        let mut w = dbpf::StreamWriter::create(&tmp)?;
-        let mut seen = HashSet::new();
-        for (i, input) in inputs.iter().enumerate() {
-            let mut pkg = Package::open(&input.path)?;
-            let entries = pkg.entries().to_vec();
-            for e in entries.iter().filter(|e| e.compression != dbpf::Compression::Deleted) {
-                if owner.get(&e.key).is_some_and(|&o| o != i) || !seen.insert(e.key) {
-                    continue;
-                }
-                w.copy_from(&mut pkg, e)?;
-            }
-        }
-        Ok(w.finish()?)
-    })();
-    let resources = match written {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    };
-
-    // Los originales salen de Mods. Si algo falla, todo vuelve a su lugar.
-    let dir = new_backup_dir(backup_root);
-    let mut moved: Vec<(String, PathBuf)> = Vec::new();
-    let rollback = |moved: &[(String, PathBuf)], inputs: &[MergeInput]| {
-        for (rel, b) in moved {
-            if let Some(inp) = inputs.iter().find(|i| &i.rel == rel) {
-                let _ = move_file(b, &inp.path);
-            }
-        }
-        let _ = std::fs::remove_file(&tmp);
-    };
-    for inp in inputs {
-        let b = rel_in(&dir, &inp.rel);
-        if let Err(e) = move_file(&inp.path, &b) {
-            rollback(&moved, inputs);
-            return Err(e.into());
-        }
-        moved.push((inp.rel.clone(), b));
-    }
-    if let Err(e) = std::fs::rename(&tmp, &target.path) {
-        rollback(&moved, inputs);
-        return Err(e.into());
-    }
-    let size = std::fs::metadata(&target.path)?.len();
-    Ok(MergeOutcome {
-        resources,
-        size,
-        dropped_duplicates: dropped,
-        moved,
-        created: if target_exists { Vec::new() } else { vec![target.rel.clone()] },
-    })
 }
 
 /// Deshace un cambio: saca de Mods el archivo creado (si hubo) y devuelve cada copia a su lugar.
@@ -554,240 +416,6 @@ pub fn undo_change(mods: &Path, restores: &[(String, PathBuf)], created: &[Strin
     Ok(())
 }
 
-// ---------------------------------------------------------------- Resolver conflictos
-
-/// Resultado de sacar claves repetidas de varios archivos.
-#[derive(Debug, Clone)]
-pub struct DropOutcome {
-    /// Archivos reescritos o sacados de Mods: (ruta relativa, copia del original).
-    pub moved: Vec<(String, PathBuf)>,
-    pub removed_resources: usize,
-    pub removed_items: usize,
-    /// Archivos que quedaron vacíos y salieron de Mods.
-    pub emptied: Vec<String>,
-}
-
-/// Qué recursos salen de un archivo al sacarle `keys`: esas claves, y además los recursos
-/// de los ítems definidos por esas claves que ningún otro ítem del archivo usa.
-fn plan_drop(path: &Path, keys: &HashSet<ResourceKey>) -> EditResult<(HashSet<ResourceKey>, usize)> {
-    let (index, lists) = index_with_resources(path)?;
-    let (mut gone, mut kept) = (HashSet::new(), HashSet::new());
-    let mut items = 0;
-    for (item, res) in index.items.iter().zip(&lists) {
-        // Si solo algunos colores están repetidos, el ítem se queda con los que no están en ningún otro lado
-        if !item.swatches.is_empty() && item.swatches.iter().all(|s| keys.contains(&s.casp)) {
-            items += 1;
-            gone.extend(res.iter().copied());
-        } else {
-            kept.extend(res.iter().copied());
-        }
-    }
-    gone.retain(|k| !kept.contains(k));
-    // Las claves repetidas salen aunque otro ítem de este archivo las use: el juego las
-    // sigue encontrando en el archivo que se conserva.
-    let pkg = Package::open(path)?;
-    gone.extend(pkg.entries().iter().map(|e| e.key).filter(|k| keys.contains(k)));
-    Ok((gone, items))
-}
-
-/// Saca de cada archivo sus claves. Todos los cambios se preparan antes de mover nada;
-/// si uno falla, no se toca ningún archivo.
-pub fn drop_keys(files: &[(MergeInput, HashSet<ResourceKey>)], backup_root: &Path) -> EditResult<DropOutcome> {
-    struct Prepared {
-        input: MergeInput,
-        tmp: PathBuf,
-        remaining: usize,
-    }
-    let mut prepared: Vec<Prepared> = Vec::new();
-    let cleanup = |prepared: &[Prepared]| {
-        for p in prepared {
-            let _ = std::fs::remove_file(&p.tmp);
-        }
-    };
-    let (mut removed_resources, mut removed_items) = (0, 0);
-    for (input, keys) in files {
-        let step = (|| -> EditResult<Prepared> {
-            let (gone, items) = plan_drop(&input.path, keys)?;
-            removed_resources += gone.len();
-            removed_items += items;
-            let mut tmp = input.path.as_os_str().to_owned();
-            tmp.push(".modshelf-tmp");
-            let tmp = PathBuf::from(tmp);
-            let mut pkg = Package::open(&input.path)?;
-            let remaining = copy_filtered(&mut pkg, |e| !gone.contains(&e.key), &tmp)?;
-            Ok(Prepared { input: input.clone(), tmp, remaining })
-        })();
-        match step {
-            Ok(p) => prepared.push(p),
-            Err(e) => {
-                cleanup(&prepared);
-                return Err(e);
-            }
-        }
-    }
-
-    let dir = new_backup_dir(backup_root);
-    let mut moved: Vec<(String, PathBuf)> = Vec::new();
-    let mut emptied = Vec::new();
-    let rollback = |moved: &[(String, PathBuf)], prepared: &[Prepared]| {
-        for (rel, b) in moved {
-            if let Some(p) = prepared.iter().find(|p| &p.input.rel == rel) {
-                let _ = std::fs::remove_file(&p.input.path);
-                let _ = move_file(b, &p.input.path);
-            }
-        }
-        cleanup(prepared);
-    };
-    for p in &prepared {
-        let b = rel_in(&dir, &p.input.rel);
-        if let Err(e) = move_file(&p.input.path, &b) {
-            rollback(&moved, &prepared);
-            return Err(e.into());
-        }
-        moved.push((p.input.rel.clone(), b));
-        let placed = if p.remaining == 0 {
-            emptied.push(p.input.rel.clone());
-            std::fs::remove_file(&p.tmp)
-        } else {
-            std::fs::rename(&p.tmp, &p.input.path)
-        };
-        if let Err(e) = placed {
-            rollback(&moved, &prepared);
-            return Err(e.into());
-        }
-    }
-    Ok(DropOutcome { moved, removed_resources, removed_items, emptied })
-}
-// ---------------------------------------------------------------- Mover y extraer
-
-#[derive(Debug, Clone)]
-pub struct MoveOutcome {
-    pub items: usize,
-    /// Recursos que entraron al destino.
-    pub added: usize,
-    /// Recursos que el destino ya tenía (se dejó su copia).
-    pub already_there: usize,
-    /// Si el origen quedó vacío y salió de Mods.
-    pub source_emptied: bool,
-    pub moved: Vec<(String, PathBuf)>,
-    pub created: Vec<String>,
-}
-
-/// Mueve ítems de `src` a `dest`. Si `dest_exists`, se reescribe con los recursos nuevos al
-/// final (si ya tenía una clave, se queda la suya); si no, se crea con solo esos ítems
-/// (eso es "extraer"). Del origen salen los recursos que ningún ítem que queda usa.
-pub fn move_items(
-    src: &MergeInput,
-    roots: &[ResourceKey],
-    dest: &MergeInput,
-    dest_exists: bool,
-    backup_root: &Path,
-) -> EditResult<MoveOutcome> {
-    let other = |msg: &str| EditError::Io(std::io::Error::other(msg.to_string()));
-    if src.path == dest.path {
-        return Err(other("el origen y el destino son el mismo archivo"));
-    }
-    if !dest_exists && dest.path.exists() {
-        return Err(other("ya existe un archivo con ese nombre en la carpeta"));
-    }
-    let sel = select_items(&src.path, roots)?;
-
-    let tmp_of = |p: &Path| {
-        let mut t = p.as_os_str().to_owned();
-        t.push(".modshelf-tmp");
-        PathBuf::from(t)
-    };
-    let (src_tmp, dest_tmp) = (tmp_of(&src.path), tmp_of(&dest.path));
-    let cleanup = || {
-        let _ = std::fs::remove_file(&src_tmp);
-        let _ = std::fs::remove_file(&dest_tmp);
-    };
-
-    let prepared = (|| -> EditResult<(usize, usize, usize)> {
-        if let Some(dir) = dest.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let mut w = dbpf::StreamWriter::create(&dest_tmp)?;
-        let mut have = HashSet::new();
-        if dest_exists {
-            let mut d = Package::open(&dest.path)?;
-            let entries = d.entries().to_vec();
-            for e in entries.iter().filter(|e| e.compression != dbpf::Compression::Deleted) {
-                if have.insert(e.key) {
-                    w.copy_from(&mut d, e)?;
-                }
-            }
-        }
-        let mut s = Package::open(&src.path)?;
-        let entries = s.entries().to_vec();
-        let (mut added, mut already) = (0, 0);
-        for e in entries.iter().filter(|e| e.compression != dbpf::Compression::Deleted && sel.all.contains(&e.key)) {
-            if have.insert(e.key) {
-                w.copy_from(&mut s, e)?;
-                added += 1;
-            } else {
-                already += 1;
-            }
-        }
-        w.finish()?;
-        let remaining = copy_filtered(&mut s, |e| !sel.gone.contains(&e.key), &src_tmp)?;
-        Ok((added, already, remaining))
-    })();
-    let (added, already_there, remaining) = match prepared {
-        Ok(x) => x,
-        Err(e) => {
-            cleanup();
-            return Err(e);
-        }
-    };
-
-    let dir = new_backup_dir(backup_root);
-    let mut moved: Vec<(String, PathBuf)> = Vec::new();
-    let mut targets = vec![src];
-    if dest_exists {
-        targets.push(dest);
-    }
-    let rollback = |moved: &[(String, PathBuf)]| {
-        for (rel, b) in moved {
-            if let Some(t) = [src, dest].into_iter().find(|t| &t.rel == rel) {
-                let _ = std::fs::remove_file(&t.path);
-                let _ = move_file(b, &t.path);
-            }
-        }
-        if !dest_exists {
-            let _ = std::fs::remove_file(&dest.path);
-        }
-        cleanup();
-    };
-    for t in &targets {
-        let b = rel_in(&dir, &t.rel);
-        if let Err(e) = move_file(&t.path, &b) {
-            rollback(&moved);
-            return Err(e.into());
-        }
-        moved.push((t.rel.clone(), b));
-    }
-    let place = (|| -> std::io::Result<()> {
-        std::fs::rename(&dest_tmp, &dest.path)?;
-        if remaining == 0 {
-            std::fs::remove_file(&src_tmp)
-        } else {
-            std::fs::rename(&src_tmp, &src.path)
-        }
-    })();
-    if let Err(e) = place {
-        rollback(&moved);
-        return Err(e.into());
-    }
-    Ok(MoveOutcome {
-        items: sel.items,
-        added,
-        already_there,
-        source_emptied: remaining == 0,
-        moved,
-        created: if dest_exists { Vec::new() } else { vec![dest.rel.clone()] },
-    })
-}
 // ---------------------------------------------------------------- Sacar archivos enteros
 
 /// Saca archivos enteros de Mods a una carpeta nueva de copias (para arreglos en lote, como

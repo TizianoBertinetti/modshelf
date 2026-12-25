@@ -221,6 +221,12 @@ fn read_tgi_list(data: &[u8], offset: usize) -> Result<Vec<ResourceKey>, CaspErr
 }
 
 fn parse_body(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspError> {
+    parse_body_header(r, v, part)?;
+    parse_body_extras(r, v, part)?;
+    parse_body_textures(r, v, part)
+}
+
+fn parse_body_header(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspError> {
     r.skip(4)?; // sortPriority (f32)
     r.skip(2)?; // secondarySortIndex
     r.skip(4)?; // propertyID
@@ -269,6 +275,10 @@ fn parse_body(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspErro
     r.skip(1)?; // buffResKey
     let thumb = r.u8()?;
     part.thumbnail_index = ((thumb as usize) < part.tgi_list.len()).then_some(thumb);
+    Ok(())
+}
+
+fn parse_body_extras(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspError> {
     if v >= 0x1C {
         r.skip(8)?; // voiceEffectHash
     }
@@ -308,6 +318,10 @@ fn parse_body(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspErro
         let keys = r.take(keys)?.to_vec();
         part.lods.push(CasLod { level, keys });
     }
+    Ok(())
+}
+
+fn parse_body_textures(r: &mut Reader, v: u32, part: &mut CasPart) -> Result<(), CaspError> {
     let slots = r.u8()? as usize;
     r.skip(slots)?;
     part.diffuse_key = Some(r.u8()?);

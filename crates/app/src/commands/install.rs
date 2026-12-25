@@ -53,79 +53,169 @@ pub async fn prepare_install(
         return Err("No hay archivos.".into());
     }
     let inputs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let staged = stage_inputs(inputs.clone()).await?;
+    let infos = index_staged_packages(&staged).await?;
+
+    let lib_guard = lock(&state.library)?;
+    let lib = lib_guard.as_ref().ok_or("Todavía no se escaneó Mods")?;
+    let hints = InstallHints::from_library(lib);
+    let (rows, ignored) = build_install_rows(&staged, &infos, &inputs, &hints);
+    let folders = collect_lib_folders(lib);
+    drop(lib_guard);
+    *lock(&state.staged)? = staged;
+    Ok(InstallPlanDto {
+        rows,
+        ignored,
+        folders,
+    })
+}
+
+async fn stage_inputs(inputs: Vec<PathBuf>) -> AppResult<Vec<s4core::install::Staged>> {
     let staging = crate::state::app_dir()
         .ok_or("Sin carpeta de caché")?
         .join("preparado");
     let _ = std::fs::remove_dir_all(&staging);
     let st = staging.clone();
-    let ins = inputs.clone();
-    let staged = blocking(move || {
-        s4core::install::stage(&ins, &st, &s4core::install::Tools::detect()).map_err(|e| {
+    blocking(move || {
+        s4core::install::stage(&inputs, &st, &s4core::install::Tools::detect()).map_err(|e| {
             // Lo que se llegó a descomprimir puede ocupar varios GB: no queda en el disco.
             let _ = std::fs::remove_dir_all(&st);
             e.into()
         })
     })
-    .await?;
+    .await
+}
 
+async fn index_staged_packages(
+    staged: &[s4core::install::Staged],
+) -> AppResult<Vec<Option<s4core::PackageIndex>>> {
     // Qué hay en cada .package (para sugerir carpeta).
-    let infos: Vec<Option<s4core::PackageIndex>> = {
-        let list: Vec<(usize, PathBuf)> = staged
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.kind == s4core::install::FileKind::Package)
-            .map(|(i, s)| (i, s.path.clone()))
-            .collect();
-        let n = staged.len();
-        blocking(move || {
-            let mut v = vec![None; n];
-            for (i, p) in list {
-                v[i] = Some(s4core::index_package(&p, 0, 0));
-            }
-            Ok(v)
-        })
-        .await?
-    };
-
-    let lib_guard = lock(&state.library)?;
-    let lib = lib_guard.as_ref().ok_or("Todavía no se escaneó Mods")?;
-    let dir_of = |rel: &str| {
-        rel.rsplit_once('\\')
-            .map_or(String::new(), |(d, _)| d.to_string())
-    };
-    // Nombre de archivo → carpeta donde ya está (para actualizaciones).
-    let mut existing: HashMap<String, String> = HashMap::new();
-    for rel in lib
-        .packages
+    let list: Vec<(usize, PathBuf)> = staged
         .iter()
-        .map(|p| &p.rel)
-        .chain(lib.scripts.iter().map(|s| &s.rel))
-    {
-        let name = rel.rsplit('\\').next().unwrap_or(rel).to_lowercase();
-        existing.entry(name).or_insert_with(|| dir_of(rel));
-    }
-    // Categoría → carpeta con más ítems de esa categoría.
-    let mut by_cat: HashMap<&'static str, BTreeMap<String, usize>> = HashMap::new();
-    for p in &lib.packages {
-        for it in &p.index.items {
-            let cat = if it.kind == ItemKind::Object {
-                "Objetos"
-            } else {
-                body_type_name(it.body_type)
-            };
-            *by_cat
-                .entry(cat)
-                .or_default()
-                .entry(dir_of(&p.rel))
-                .or_default() += 1;
+        .enumerate()
+        .filter(|(_, s)| s.kind == s4core::install::FileKind::Package)
+        .map(|(i, s)| (i, s.path.clone()))
+        .collect();
+    let n = staged.len();
+    blocking(move || {
+        let mut v = vec![None; n];
+        for (i, p) in list {
+            v[i] = Some(s4core::index_package(&p, 0, 0));
         }
+        Ok(v)
+    })
+    .await
+}
+
+fn dir_of(rel: &str) -> String {
+    rel.rsplit_once('\\')
+        .map_or(String::new(), |(d, _)| d.to_string())
+}
+
+struct InstallHints {
+    /// Nombre de archivo → carpeta donde ya está (para actualizaciones).
+    existing: HashMap<String, String>,
+    /// Categoría → carpeta con más ítems de esa categoría.
+    by_cat: HashMap<&'static str, BTreeMap<String, usize>>,
+}
+
+impl InstallHints {
+    fn from_library(lib: &s4core::Library) -> Self {
+        let mut existing: HashMap<String, String> = HashMap::new();
+        for rel in lib
+            .packages
+            .iter()
+            .map(|p| &p.rel)
+            .chain(lib.scripts.iter().map(|s| &s.rel))
+        {
+            let name = rel.rsplit('\\').next().unwrap_or(rel).to_lowercase();
+            existing.entry(name).or_insert_with(|| dir_of(rel));
+        }
+        let mut by_cat: HashMap<&'static str, BTreeMap<String, usize>> = HashMap::new();
+        for p in &lib.packages {
+            for it in &p.index.items {
+                let cat = if it.kind == ItemKind::Object {
+                    "Objetos"
+                } else {
+                    body_type_name(it.body_type)
+                };
+                *by_cat
+                    .entry(cat)
+                    .or_default()
+                    .entry(dir_of(&p.rel))
+                    .or_default() += 1;
+            }
+        }
+        Self { existing, by_cat }
     }
-    let best_folder = |cat: &str| {
-        by_cat
+
+    fn best_folder(&self, cat: &str) -> Option<String> {
+        self.by_cat
             .get(cat)
             .and_then(|m| m.iter().max_by_key(|(_, n)| **n))
             .map(|(f, _)| f.clone())
-    };
+    }
+}
+
+fn dominant_category(info: Option<&s4core::PackageIndex>) -> String {
+    let mut cats: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for it in info.into_iter().flat_map(|i| &i.items) {
+        *cats
+            .entry(if it.kind == ItemKind::Object {
+                "Objetos"
+            } else {
+                body_type_name(it.body_type)
+            })
+            .or_default() += 1;
+    }
+    cats.iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(c, _)| c.to_string())
+        .unwrap_or_default()
+}
+
+fn suggest_destination(
+    name: &str,
+    category: &str,
+    has_script: bool,
+    is_archive: bool,
+    own_folder: String,
+    hints: &InstallHints,
+) -> (String, String, bool) {
+    if let Some(f) = hints.existing.get(&name.to_lowercase()) {
+        (
+            f.clone(),
+            "Ya está instalado: se actualiza en el mismo lugar".to_string(),
+            true,
+        )
+    } else if has_script {
+        (
+            own_folder,
+            "Mod con script: va en su propia carpeta, a un nivel de Mods".to_string(),
+            false,
+        )
+    } else if let Some(f) = (!category.is_empty() && category != "Otros")
+        .then(|| hints.best_folder(category))
+        .flatten()
+    {
+        (f, format!("Donde tenés más {}", category.to_lowercase()), false)
+    } else if is_archive {
+        (
+            own_folder,
+            "En una carpeta con el nombre del comprimido".to_string(),
+            false,
+        )
+    } else {
+        (String::new(), "En la carpeta Mods".to_string(), false)
+    }
+}
+
+fn build_install_rows(
+    staged: &[s4core::install::Staged],
+    infos: &[Option<s4core::PackageIndex>],
+    inputs: &[PathBuf],
+    hints: &InstallHints,
+) -> (Vec<InstallRowDto>, Vec<String>) {
     let source_has_script: Vec<bool> = (0..inputs.len())
         .map(|i| {
             staged
@@ -154,52 +244,21 @@ pub async fn prepare_install(
         };
         let info = infos[id].as_ref();
         let items = info.map_or(0, |i| i.items.len());
-        let mut cats: BTreeMap<&'static str, usize> = BTreeMap::new();
-        for it in info.into_iter().flat_map(|i| &i.items) {
-            *cats
-                .entry(if it.kind == ItemKind::Object {
-                    "Objetos"
-                } else {
-                    body_type_name(it.body_type)
-                })
-                .or_default() += 1;
-        }
-        let category = cats
-            .iter()
-            .max_by_key(|(_, n)| **n)
-            .map(|(c, _)| c.to_string())
-            .unwrap_or_default();
+        let category = dominant_category(info);
         let is_archive = !inputs[s.source].is_file() || s.path != inputs[s.source];
-        let own_folder = file_stem_clean(&source_name(s.source));
-        let (folder, reason, update) = if let Some(f) = existing.get(&name.to_lowercase()) {
-            (
-                f.clone(),
-                "Ya está instalado: se actualiza en el mismo lugar".to_string(),
-                true,
-            )
-        } else if source_has_script[s.source] {
-            (
-                own_folder,
-                "Mod con script: va en su propia carpeta, a un nivel de Mods".to_string(),
-                false,
-            )
-        } else if let Some(f) = (!category.is_empty() && category != "Otros")
-            .then(|| best_folder(&category))
-            .flatten()
-        {
-            (f, format!("Donde tenés más {}", category.to_lowercase()), false)
-        } else if is_archive {
-            (
-                own_folder,
-                "En una carpeta con el nombre del comprimido".to_string(),
-                false,
-            )
-        } else {
-            (String::new(), "En la carpeta Mods".to_string(), false)
-        };
+        let src_name = source_name(s.source);
+        let own_folder = file_stem_clean(&src_name);
+        let (folder, reason, update) = suggest_destination(
+            &name,
+            &category,
+            source_has_script[s.source],
+            is_archive,
+            own_folder,
+            hints,
+        );
         rows.push(InstallRowDto {
             id,
-            source: source_name(s.source),
+            source: src_name,
             inner: s.inner.clone(),
             name,
             size: s.size,
@@ -212,6 +271,10 @@ pub async fn prepare_install(
             broken: info.is_some_and(|i| i.error.is_some()),
         });
     }
+    (rows, ignored)
+}
+
+fn collect_lib_folders(lib: &s4core::Library) -> Vec<String> {
     let mut folders: Vec<String> = lib
         .packages
         .iter()
@@ -220,13 +283,7 @@ pub async fn prepare_install(
         .collect();
     folders.sort();
     folders.dedup();
-    drop(lib_guard);
-    *lock(&state.staged)? = staged;
-    Ok(InstallPlanDto {
-        rows,
-        ignored,
-        folders,
-    })
+    folders
 }
 
 #[derive(serde::Deserialize)]
@@ -255,34 +312,7 @@ pub async fn run_install(
 ) -> AppResult<InstallDto> {
     ensure_game_closed()?;
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
-    let items = {
-        let staged = lock(&state.staged)?;
-        choices
-            .iter()
-            .map(|c| {
-                let s = staged
-                    .get(c.id)
-                    .ok_or("Archivo preparado desconocido; volvé a soltarlo")?;
-                let folder = c.folder.trim_matches(['\\', '/']).replace('/', "\\");
-                if !folder.is_empty() && !s4core::is_safe_rel_path(&folder) {
-                    return Err("Carpeta no permitida".into());
-                }
-                if !s4core::is_safe_file_name(&c.name) {
-                    return Err("Nombre de archivo no permitido".into());
-                }
-                Ok(s4core::install::InstallItem {
-                    from: s.path.clone(),
-                    folder,
-                    name: c.name.clone(),
-                    on_existing: match c.on_existing.as_str() {
-                        "replace" => s4core::install::OnExisting::Replace,
-                        "skip" => s4core::install::OnExisting::Skip,
-                        _ => s4core::install::OnExisting::KeepBoth,
-                    },
-                })
-            })
-            .collect::<AppResult<Vec<_>>>()?
-    };
+    let items = build_install_items(&lock(&state.staged)?, &choices)?;
     let backups = backup_root(&state)?;
     lock(&state.open)?.clear();
     let r = blocking(move || Ok(s4core::install::install(&mods, &items, &backups)?)).await?;
@@ -303,6 +333,37 @@ pub async fn run_install(
         skipped: r.skipped,
         bytes: r.bytes,
     })
+}
+
+fn build_install_items(
+    staged: &[s4core::install::Staged],
+    choices: &[InstallChoice],
+) -> AppResult<Vec<s4core::install::InstallItem>> {
+    choices
+        .iter()
+        .map(|c| {
+            let s = staged
+                .get(c.id)
+                .ok_or("Archivo preparado desconocido; volvé a soltarlo")?;
+            let folder = c.folder.trim_matches(['\\', '/']).replace('/', "\\");
+            if !folder.is_empty() && !s4core::is_safe_rel_path(&folder) {
+                return Err("Carpeta no permitida".into());
+            }
+            if !s4core::is_safe_file_name(&c.name) {
+                return Err("Nombre de archivo no permitido".into());
+            }
+            Ok(s4core::install::InstallItem {
+                from: s.path.clone(),
+                folder,
+                name: c.name.clone(),
+                on_existing: match c.on_existing.as_str() {
+                    "replace" => s4core::install::OnExisting::Replace,
+                    "skip" => s4core::install::OnExisting::Skip,
+                    _ => s4core::install::OnExisting::KeepBoth,
+                },
+            })
+        })
+        .collect()
 }
 
 /// Borra la carpeta temporal de lo preparado.

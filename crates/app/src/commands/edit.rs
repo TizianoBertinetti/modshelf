@@ -106,27 +106,33 @@ pub struct RandomDto {
     pub failed: Vec<(String, String)>,
 }
 
+fn resolve_group_jobs(
+    state: &AppState,
+    groups: Vec<RemoveGroup>,
+) -> AppResult<Vec<(PathBuf, String, Vec<ResourceKey>)>> {
+    let mut jobs = Vec::new();
+    let lib = lock(&state.library)?;
+    let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
+    for g in groups {
+        let keys: Vec<ResourceKey> = g
+            .roots
+            .iter()
+            .map(|r| parse_key(r).ok_or_else(|| format!("Clave inválida: {r}").into()))
+            .collect::<AppResult<_>>()?;
+        let f = lib.packages.get(g.p).ok_or("Archivo desconocido")?;
+        if !keys.is_empty() {
+            jobs.push((lib.root.join(&f.rel), f.rel.clone(), keys));
+        }
+    }
+    Ok(jobs)
+}
+
 /// Permite o impide usar estas prendas en Sims al azar. Cada grupo: un archivo y las claves de
 /// sus CASP. Si un archivo falla, se sigue con los demás; queda un solo cambio en el historial.
 #[tauri::command]
 pub async fn set_random(state: State<'_, AppState>, groups: Vec<RemoveGroup>, allow: bool) -> AppResult<RandomDto> {
     ensure_game_closed()?;
-    let mut jobs = Vec::new();
-    {
-        let lib = lock(&state.library)?;
-        let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
-        for g in groups {
-            let keys: Vec<ResourceKey> = g
-                .roots
-                .iter()
-                .map(|r| parse_key(r).ok_or_else(|| format!("Clave inválida: {r}").into()))
-                .collect::<AppResult<_>>()?;
-            let f = lib.packages.get(g.p).ok_or("Archivo desconocido")?;
-            if !keys.is_empty() {
-                jobs.push((lib.root.join(&f.rel), f.rel.clone(), keys));
-            }
-        }
-    }
+    let jobs = resolve_group_jobs(&state, groups)?;
     if jobs.is_empty() {
         return Err("No elegiste ninguna prenda.".into());
     }
@@ -185,59 +191,13 @@ pub async fn remove_items_bulk(
     groups: Vec<RemoveGroup>,
 ) -> AppResult<BulkRemovalDto> {
     ensure_game_closed()?;
-    let mut jobs = Vec::new();
-    {
-        let lib = lock(&state.library)?;
-        let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
-        for g in groups {
-            let keys: Vec<ResourceKey> = g
-                .roots
-                .iter()
-                .map(|r| parse_key(r).ok_or_else(|| format!("Clave inválida: {r}").into()))
-                .collect::<AppResult<_>>()?;
-            let f = lib.packages.get(g.p).ok_or("Archivo desconocido")?;
-            if !keys.is_empty() {
-                jobs.push((lib.root.join(&f.rel), f.rel.clone(), keys));
-            }
-        }
-    }
+    let jobs = resolve_group_jobs(&state, groups)?;
     if jobs.is_empty() {
         return Err("No hay ítems para quitar.".into());
     }
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
-    let out = blocking(move || {
-        let total = jobs.len();
-        let mut out = BulkRemovalDto {
-            done: Vec::new(),
-            failed: Vec::new(),
-        };
-        for (i, (path, rel, keys)) in jobs.into_iter().enumerate() {
-            let _ = app.emit("remove-progress", (i, total, &rel));
-            if win32::is_game_running() {
-                out.failed.push((
-                    rel,
-                    "Se abrió Los Sims 4: se frenó antes de tocar este archivo.".into(),
-                ));
-                continue;
-            }
-            match s4core::edit::remove_items(&path, &rel, &keys, &backups) {
-                Ok(r) => out.done.push(RemovalDto {
-                    rel,
-                    removed_items: r.removed_items,
-                    removed_resources: r.removed_resources,
-                    kept_shared: r.kept_shared,
-                    size_before: r.size_before,
-                    size_after: r.size_after,
-                    backup: r.backup.display().to_string(),
-                }),
-                Err(e) => out.failed.push((rel, e.to_string())),
-            }
-        }
-        let _ = app.emit("remove-progress", (total, total, ""));
-        Ok(out)
-    })
-    .await?;
+    let out = blocking(move || Ok(run_bulk_removal(&app, jobs, &backups))).await?;
     for (rel, e) in &out.failed {
         log::error(&format!("quitar de {rel}: {e}"));
     }
@@ -249,6 +209,42 @@ pub async fn remove_items_bulk(
     );
     record_restore(&state, label, &moved, &[]);
     Ok(out)
+}
+
+fn run_bulk_removal(
+    app: &tauri::AppHandle,
+    jobs: Vec<(PathBuf, String, Vec<ResourceKey>)>,
+    backups: &std::path::Path,
+) -> BulkRemovalDto {
+    let total = jobs.len();
+    let mut out = BulkRemovalDto {
+        done: Vec::new(),
+        failed: Vec::new(),
+    };
+    for (i, (path, rel, keys)) in jobs.into_iter().enumerate() {
+        let _ = app.emit("remove-progress", (i, total, &rel));
+        if win32::is_game_running() {
+            out.failed.push((
+                rel,
+                "Se abrió Los Sims 4: se frenó antes de tocar este archivo.".into(),
+            ));
+            continue;
+        }
+        match s4core::edit::remove_items(&path, &rel, &keys, backups) {
+            Ok(r) => out.done.push(RemovalDto {
+                rel,
+                removed_items: r.removed_items,
+                removed_resources: r.removed_resources,
+                kept_shared: r.kept_shared,
+                size_before: r.size_before,
+                size_after: r.size_after,
+                backup: r.backup.display().to_string(),
+            }),
+            Err(e) => out.failed.push((rel, e.to_string())),
+        }
+    }
+    let _ = app.emit("remove-progress", (total, total, ""));
+    out
 }
 
 /// Espacio libre (bytes) en el disco de la carpeta Mods, donde van las copias de seguridad.
@@ -333,40 +329,8 @@ pub async fn merge_files(
     order.extend(files.iter().copied().filter(|f| Some(*f) != existing));
     let inputs = package_paths(&state, &order)?;
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
-    let target = match existing {
-        Some(_) => inputs[0].clone(),
-        None => {
-            let folder = folder.trim_matches(['\\', '/']);
-            if !folder.is_empty() && !s4core::is_safe_rel_path(folder) {
-                return Err("Carpeta no permitida".into());
-            }
-            let file = clean_file_name(&name)?;
-            let rel = if folder.is_empty() {
-                file
-            } else {
-                format!("{}\\{file}", folder.replace('/', "\\"))
-            };
-            let path = validate_target_in_mods(&mods, &rel)?;
-            s4core::edit::MergeInput { path, rel }
-        }
-    };
-    // Los ganadores llegan como índices de archivo; el core usa posiciones en `order`.
-    let pos = |p: usize| {
-        order
-            .iter()
-            .position(|&o| o == p)
-            .ok_or("Archivo fuera de la combinación")
-    };
-    let mut w = Vec::new();
-    for x in winners {
-        let mut fs = x
-            .files
-            .iter()
-            .map(|&f| pos(f).map_err(Into::into))
-            .collect::<AppResult<Vec<_>>>()?;
-        fs.sort_unstable();
-        w.push((fs, pos(x.winner)?));
-    }
+    let target = resolve_merge_target(&mods, &inputs, existing, &folder, &name)?;
+    let w = map_merge_winners(&order, winners)?;
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
     let rel = target.rel.clone();
@@ -401,6 +365,56 @@ pub async fn merge_files(
     })
 }
 
+fn resolve_merge_target(
+    mods: &std::path::Path,
+    inputs: &[s4core::edit::MergeInput],
+    existing: Option<usize>,
+    folder: &str,
+    name: &str,
+) -> AppResult<s4core::edit::MergeInput> {
+    match existing {
+        Some(_) => Ok(inputs[0].clone()),
+        None => {
+            let folder = folder.trim_matches(['\\', '/']);
+            if !folder.is_empty() && !s4core::is_safe_rel_path(folder) {
+                return Err("Carpeta no permitida".into());
+            }
+            let file = clean_file_name(name)?;
+            let rel = if folder.is_empty() {
+                file
+            } else {
+                format!("{}\\{file}", folder.replace('/', "\\"))
+            };
+            let path = validate_target_in_mods(mods, &rel)?;
+            Ok(s4core::edit::MergeInput { path, rel })
+        }
+    }
+}
+
+fn map_merge_winners(
+    order: &[usize],
+    winners: Vec<WinnerDto>,
+) -> AppResult<Vec<(Vec<usize>, usize)>> {
+    // Los ganadores llegan como índices de archivo; el core usa posiciones en `order`.
+    let pos = |p: usize| {
+        order
+            .iter()
+            .position(|&o| o == p)
+            .ok_or("Archivo fuera de la combinación")
+    };
+    let mut w = Vec::new();
+    for x in winners {
+        let mut fs = x
+            .files
+            .iter()
+            .map(|&f| pos(f).map_err(Into::into))
+            .collect::<AppResult<Vec<_>>>()?;
+        fs.sort_unstable();
+        w.push((fs, pos(x.winner)?));
+    }
+    Ok(w)
+}
+
 #[derive(serde::Deserialize)]
 pub struct ResolveChoice {
     /// Índice del conflicto (como en `conflicts`).
@@ -430,49 +444,7 @@ pub async fn resolve_conflicts(
     if choices.is_empty() {
         return Err("No hay conflictos elegidos.".into());
     }
-    // Con un solo conflicto, el historial nombra el archivo que se conservó.
-    let mut kept = None;
-    let files = {
-        let lib = lock(&state.library)?;
-        let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
-        if let [c] = choices.as_slice() {
-            kept = lib.packages.get(c.winner).map(|f| base_name(&f.rel).to_string());
-        }
-        let mut per_file: BTreeMap<usize, std::collections::HashSet<ResourceKey>> = BTreeMap::new();
-        for c in &choices {
-            let conf = lib
-                .conflicts
-                .get(c.conflict)
-                .ok_or("Conflicto desconocido")?;
-            if conf.packages != c.packages {
-                return Err(
-                    "Los archivos cambiaron desde el último escaneo; volvé a escanear.".into(),
-                );
-            }
-            if !conf.packages.contains(&c.winner) {
-                return Err("El archivo elegido no es parte del conflicto.".into());
-            }
-            for &p in conf.packages.iter().filter(|&&p| p != c.winner) {
-                per_file
-                    .entry(p)
-                    .or_default()
-                    .extend(conf.keys.iter().copied());
-            }
-        }
-        per_file
-            .into_iter()
-            .map(|(p, keys)| {
-                let f = &lib.packages[p];
-                (
-                    s4core::edit::MergeInput {
-                        path: lib.root.join(&f.rel),
-                        rel: f.rel.clone(),
-                    },
-                    keys,
-                )
-            })
-            .collect::<Vec<_>>()
-    };
+    let (kept, files) = collect_conflict_drops(&state, &choices)?;
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
     let r = blocking(move || Ok(s4core::edit::drop_keys(&files, &backups)?)).await?;
@@ -491,6 +463,57 @@ pub async fn resolve_conflicts(
         removed_items: r.removed_items,
         emptied: r.emptied,
     })
+}
+
+/// Un archivo y los recursos que hay que sacarle.
+type ConflictDrop = (s4core::edit::MergeInput, std::collections::HashSet<ResourceKey>);
+
+fn collect_conflict_drops(
+    state: &AppState,
+    choices: &[ResolveChoice],
+) -> AppResult<(Option<String>, Vec<ConflictDrop>)> {
+    // Con un solo conflicto, el historial nombra el archivo que se conservó.
+    let mut kept = None;
+    let lib = lock(&state.library)?;
+    let lib = lib.as_ref().ok_or("Todavía no se escaneó Mods")?;
+    if let [c] = choices {
+        kept = lib.packages.get(c.winner).map(|f| base_name(&f.rel).to_string());
+    }
+    let mut per_file: BTreeMap<usize, std::collections::HashSet<ResourceKey>> = BTreeMap::new();
+    for c in choices {
+        let conf = lib
+            .conflicts
+            .get(c.conflict)
+            .ok_or("Conflicto desconocido")?;
+        if conf.packages != c.packages {
+            return Err(
+                "Los archivos cambiaron desde el último escaneo; volvé a escanear.".into(),
+            );
+        }
+        if !conf.packages.contains(&c.winner) {
+            return Err("El archivo elegido no es parte del conflicto.".into());
+        }
+        for &p in conf.packages.iter().filter(|&&p| p != c.winner) {
+            per_file
+                .entry(p)
+                .or_default()
+                .extend(conf.keys.iter().copied());
+        }
+    }
+    let files = per_file
+        .into_iter()
+        .map(|(p, keys)| {
+            let f = &lib.packages[p];
+            (
+                s4core::edit::MergeInput {
+                    path: lib.root.join(&f.rel),
+                    rel: f.rel.clone(),
+                },
+                keys,
+            )
+        })
+        .collect();
+    Ok((kept, files))
 }
 
 #[derive(Serialize)]
@@ -524,20 +547,7 @@ pub async fn move_items(
         return Err("No hay ítems elegidos.".into());
     }
     let src = package_paths(&state, &[p])?.remove(0);
-    let (target, exists) = match (dest, name) {
-        (Some(d), _) => (package_paths(&state, &[d])?.remove(0), true),
-        (None, Some(n)) => {
-            let file = clean_file_name(&n)?;
-            let rel = match src.rel.rsplit_once('\\') {
-                Some((dir, _)) => format!("{dir}\\{file}"),
-                None => file,
-            };
-            let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
-            let path = validate_target_in_mods(&mods, &rel)?;
-            (s4core::edit::MergeInput { path, rel }, false)
-        }
-        (None, None) => return Err("Falta el destino.".into()),
-    };
+    let (target, exists) = resolve_move_target(&state, &src, dest, name)?;
     lock(&state.open)?.clear();
     let backups = backup_root(&state)?;
     let dest_rel = target.rel.clone();
@@ -564,4 +574,26 @@ pub async fn move_items(
             .collect(),
         created: r.created,
     })
+}
+
+fn resolve_move_target(
+    state: &AppState,
+    src: &s4core::edit::MergeInput,
+    dest: Option<usize>,
+    name: Option<String>,
+) -> AppResult<(s4core::edit::MergeInput, bool)> {
+    match (dest, name) {
+        (Some(d), _) => Ok((package_paths(state, &[d])?.remove(0), true)),
+        (None, Some(n)) => {
+            let file = clean_file_name(&n)?;
+            let rel = match src.rel.rsplit_once('\\') {
+                Some((dir, _)) => format!("{dir}\\{file}"),
+                None => file,
+            };
+            let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
+            let path = validate_target_in_mods(&mods, &rel)?;
+            Ok((s4core::edit::MergeInput { path, rel }, false))
+        }
+        (None, None) => Err("Falta el destino.".into()),
+    }
 }
