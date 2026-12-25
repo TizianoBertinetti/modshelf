@@ -61,7 +61,7 @@ pub async fn apply_organize(state: State<'_, AppState>) -> AppResult<OrganizeDon
 }
 
 pub(crate) fn rename_in_library(state: &AppState, moves: &[Move]) -> AppResult<LibraryDto> {
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let mut guard = lock(&state.library)?;
     let lib = guard.as_mut().ok_or("Todavía no se escaneó Mods")?;
     s4core::rename_files(lib, moves);

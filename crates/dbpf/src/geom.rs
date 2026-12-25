@@ -50,10 +50,6 @@ impl<'a> R<'a> {
     }
 }
 
-fn f32s(b: &[u8], n: usize) -> impl Iterator<Item = f32> + '_ {
-    b.as_chunks::<4>().0.iter().take(n).map(|c| f32::from_le_bytes(*c))
-}
-
 /// En el juego, la GEOM viene dentro de un contenedor RCOL: versión, cantidades de recursos
 /// internos y externos, sus claves (16 bytes cada una) y la posición y tamaño de cada parte.
 fn unwrap_rcol(data: &[u8]) -> Option<&[u8]> {
@@ -113,10 +109,20 @@ fn read_vertex_format(r: &mut R) -> Result<(usize, Vec<(u32, usize)>), GeomError
     Ok((verts, fmt))
 }
 
+/// `N` números seguidos. Quien llama ya comprobó el tamaño.
+fn floats<const N: usize>(e: &[u8]) -> [f32; N] {
+    std::array::from_fn(|i| f32::from_le_bytes(e[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
 fn decode_vertices(r: &mut R, verts: usize, fmt: &[(u32, usize)]) -> Result<(Mesh, bool, bool), GeomError> {
     let stride: usize = fmt.iter().map(|f| f.1).sum();
     let block = r.take(verts * stride)?;
     let mut m = Mesh::default();
+    // El tope es lo que hay en el archivo: una cantidad inventada no reserva de más
+    let expected = verts.min(block.len());
+    m.positions.reserve(expected);
+    m.normals.reserve(expected);
+    m.uvs.reserve(expected);
     let (mut has_n, mut has_uv) = (false, false);
     for v in block.chunks_exact(stride.max(1)).take(verts) {
         let mut o = 0;
@@ -125,21 +131,18 @@ fn decode_vertices(r: &mut R, verts: usize, fmt: &[(u32, usize)]) -> Result<(Mes
             let e = &v[o..o + size];
             match (usage, size) {
                 (1, 12) => {
-                    let p: Vec<f32> = f32s(e, 3).collect();
-                    m.positions.push([p[0], p[1], p[2]]);
+                    m.positions.push(floats(e));
                 }
                 (2, 12) => {
-                    let n: Vec<f32> = f32s(e, 3).collect();
-                    m.normals.push([n[0], n[1], n[2]]);
+                    m.normals.push(floats(e));
                     has_n = true;
                 }
                 // Puede haber varios juegos de UV: el primero es el de la textura, el segundo el de
                 // las formas del cuerpo y los demás no se usan.
                 (3, 8) => {
-                    let t: Vec<f32> = f32s(e, 2).collect();
                     match uv_sets {
-                        0 => m.uvs.push([t[0], t[1]]),
-                        1 => m.uv1.push([t[0], t[1]]),
+                        0 => m.uvs.push(floats(e)),
+                        1 => m.uv1.push(floats(e)),
                         _ => {}
                     }
                     uv_sets += 1;
@@ -147,10 +150,7 @@ fn decode_vertices(r: &mut R, verts: usize, fmt: &[(u32, usize)]) -> Result<(Mes
                 }
                 (7, 4) => m.tags.push(u32::from_le_bytes(e.try_into().unwrap())),
                 (4, 4) => m.bones.push([e[0], e[1], e[2], e[3]]),
-                (5, 16) => {
-                    let w: Vec<f32> = f32s(e, 4).collect();
-                    m.weights.push([w[0], w[1], w[2], w[3]]);
-                }
+                (5, 16) => m.weights.push(floats(e)),
                 (5, 4) => m.weights.push([e[0], e[1], e[2], e[3]].map(|x| x as f32 / 255.0)),
                 _ => {}
             }

@@ -15,7 +15,60 @@ use tauri::{Emitter, Manager};
 use crate::error::{lock, AppError, AppResult};
 use crate::{thumbs, win32};
 
-pub type OpenPackage = (Package, HashMap<ResourceKey, IndexEntry>);
+type OpenPackage = (Package, HashMap<ResourceKey, IndexEntry>);
+
+/// Archivos que quedan abiertos para servir miniaturas.
+const MAX_OPEN: usize = 24;
+
+struct OpenSlot {
+    last_use: u64,
+    package: Arc<Mutex<Option<OpenPackage>>>,
+}
+
+/// Archivos abiertos para servir miniaturas, con su índice por clave. Cada archivo tiene su propio
+/// candado: leer una miniatura de uno no hace esperar a las de los demás.
+#[derive(Default)]
+pub struct OpenPackages {
+    slots: Mutex<(u64, HashMap<usize, OpenSlot>)>,
+}
+
+impl OpenPackages {
+    /// Un recurso del archivo `p`, que está en `path`. Lo abre si hace falta.
+    pub fn read(&self, p: usize, path: &Path, key: &ResourceKey) -> Option<Vec<u8>> {
+        let package = self.slot(p)?;
+        let mut package = lock(&package).ok()?;
+        if package.is_none() {
+            let pkg = Package::open(path).ok()?;
+            let map = pkg.entries().iter().map(|e| (e.key, e.clone())).collect();
+            *package = Some((pkg, map));
+        }
+        let (pkg, map) = package.as_mut()?;
+        let entry = map.get(key)?.clone();
+        pkg.read(&entry).ok()
+    }
+
+    fn slot(&self, p: usize) -> Option<Arc<Mutex<Option<OpenPackage>>>> {
+        let mut guard = lock(&self.slots).ok()?;
+        let (clock, slots) = &mut *guard;
+        *clock += 1;
+        if !slots.contains_key(&p) && slots.len() >= MAX_OPEN {
+            let oldest = slots.iter().min_by_key(|(_, s)| s.last_use).map(|(&k, _)| k);
+            oldest.and_then(|k| slots.remove(&k));
+        }
+        let slot = slots.entry(p).or_insert_with(|| OpenSlot { last_use: 0, package: Arc::default() });
+        slot.last_use = *clock;
+        Some(slot.package.clone())
+    }
+
+    /// Cierra todos, esperando a los que se estén leyendo: Windows no deja mover un archivo abierto.
+    pub fn close_all(&self) -> AppResult<()> {
+        let slots = std::mem::take(&mut lock(&self.slots)?.1);
+        for slot in slots.into_values() {
+            lock(&slot.package)?.take();
+        }
+        Ok(())
+    }
+}
 
 pub const BUILT_IN_CF_KEY: Option<&str> = option_env!("MODSHELF_CF_KEY");
 
@@ -23,8 +76,7 @@ pub const BUILT_IN_CF_KEY: Option<&str> = option_env!("MODSHELF_CF_KEY");
 pub struct AppState {
     pub mods: Mutex<Option<PathBuf>>,
     pub library: Mutex<Option<Library>>,
-    /// Archivos abiertos para servir miniaturas, con su índice por clave.
-    pub open: Mutex<HashMap<usize, OpenPackage>>,
+    pub open: OpenPackages,
     /// Archivos preparados para instalar.
     pub staged: Mutex<Vec<s4core::install::Staged>>,
     /// Lectura en segundo plano de los ítems de los archivos que solo tienen su índice.
@@ -364,26 +416,22 @@ pub fn start_thumb_sync(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
-        let Ok(mut guard) = lock(&state.thumbs) else { return };
-        if guard.is_none() {
-            match thumbs::ThumbStore::open(&dir, &folder_tag(&lib.root)) {
-                Ok(store) => *guard = Some(store),
-                Err(e) => crate::log::error(&format!("No se pudo abrir la copia de miniaturas: {e}")),
+        {
+            let Ok(mut guard) = lock(&state.thumbs) else { return };
+            if guard.is_none() && !stop.load(Ordering::Relaxed) {
+                match thumbs::ThumbStore::open(&dir, &folder_tag(&lib.root)) {
+                    Ok(store) => *guard = Some(store),
+                    Err(e) => crate::log::error(&format!("No se pudo abrir la copia de miniaturas: {e}")),
+                }
             }
         }
-        let mut copied = 0;
-        if let Some(store) = guard.as_mut() {
-            let progress = |d: usize, t: usize| {
-                let _ = app.emit("thumbs-progress", (d, t));
-            };
-            copied = store
-                .sync(&lib, &progress, &|| stop.load(Ordering::Relaxed))
-                .unwrap_or_else(|e| {
-                    crate::log::error(&format!("No se pudieron copiar las miniaturas: {e}"));
-                    0
-                });
-        }
-        drop(guard);
+        let progress = |d: usize, t: usize| {
+            let _ = app.emit("thumbs-progress", (d, t));
+        };
+        let copied = thumbs::sync(&state.thumbs, &lib, &progress, &|| stop.load(Ordering::Relaxed)).unwrap_or_else(|e| {
+            crate::log::error(&format!("No se pudieron copiar las miniaturas: {e}"));
+            0
+        });
         if let Ok(mut job) = lock(&state.thumb_job) {
             if job.as_ref().is_some_and(|j| Arc::ptr_eq(j, &stop)) {
                 *job = None;
@@ -585,6 +633,41 @@ fn run_details(app: tauri::AppHandle, root: PathBuf, job: Arc<DetailsJob>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leer_un_archivo_no_espera_a_los_demas() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("modshelf-abiertos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = ResourceKey::new(0x0123, 0, 7);
+        let path = |i: usize| dir.join(format!("{i}.package"));
+        let total = MAX_OPEN + 6;
+        for i in 0..total {
+            let mut w = dbpf::PackageWriter::new();
+            w.add(dbpf::RawResource::uncompressed(key, vec![i as u8; 9]));
+            w.write_to_path(path(i)).unwrap();
+        }
+        let open = OpenPackages::default();
+        for i in (0..total).chain(0..total) {
+            assert_eq!(open.read(i, &path(i), &key), Some(vec![i as u8; 9]));
+        }
+        assert_eq!(open.slots.lock().unwrap().1.len(), MAX_OPEN);
+        assert_eq!(open.read(1, &path(1), &ResourceKey::new(1, 1, 1)), None);
+        assert_eq!(open.read(99, &path(99), &key), None);
+
+        // Con el archivo 1 ocupado, el 2 se lee igual
+        let busy = open.slot(1).unwrap();
+        let guard = busy.lock().unwrap();
+        std::thread::scope(|s| assert!(s.spawn(|| open.read(2, &path(2), &key)).join().unwrap().is_some()));
+        drop(guard);
+
+        // Al cerrar se vuelve a leer del disco lo que haya cambiado
+        open.close_all().unwrap();
+        std::fs::rename(path(3), path(2)).unwrap();
+        assert_eq!(open.read(2, &path(2), &key), Some(vec![3; 9]));
+        open.close_all().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn los_perfiles_sobreviven_al_cambio_de_nombre() {
         use std::hash::{Hash, Hasher};

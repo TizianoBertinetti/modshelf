@@ -86,6 +86,19 @@ struct Cache {
     entries: HashMap<String, PackageIndex>,
 }
 
+/// Lo mismo que [`Cache`], sin copiar la biblioteca para guardarla.
+#[derive(Serialize)]
+struct CacheRef<'a> {
+    version: u32,
+    entries: HashMap<&'a str, &'a PackageIndex>,
+}
+
+impl<'a> CacheRef<'a> {
+    fn new(packages: &'a [PackageFile]) -> Self {
+        CacheRef { version: CACHE_VERSION, entries: packages.iter().map(|p| (p.rel.as_str(), &p.index)).collect() }
+    }
+}
+
 /// Formato de la versión 3 (sin `partial`): se convierte al abrir, así una actualización
 /// de Modshelf no obliga a volver a leer toda la carpeta.
 #[derive(Deserialize)]
@@ -146,7 +159,7 @@ fn load_cache(path: &Path) -> Cache {
 /// Un solo guardado a la vez (el refresco y la lectura en segundo plano pueden coincidir).
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
-fn save_cache(path: &Path, cache: &Cache) -> std::io::Result<()> {
+fn save_cache(path: &Path, cache: &impl Serialize) -> std::io::Result<()> {
     let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -229,7 +242,7 @@ fn scan_impl(mods: &Path, cache_path: Option<&Path>, workers: usize, quick: bool
     let mut scripts = Vec::new();
     walk(mods, mods, 0, &mut found, &mut scripts);
 
-    let mut cache = cache_path.map(load_cache).unwrap_or_default();
+    let cache = cache_path.map(load_cache).unwrap_or_default();
     let total = found.len();
     let mut results: Vec<Option<PackageIndex>> = found
         .iter()
@@ -276,9 +289,7 @@ fn scan_impl(mods: &Path, cache_path: Option<&Path>, workers: usize, quick: bool
     // Solo se reescribe la caché si algo cambió.
     let unchanged = pending.is_empty() && cache.entries.len() == packages.len();
     if let Some(path) = cache_path.filter(|_| !unchanged) {
-        cache.version = CACHE_VERSION;
-        cache.entries = packages.iter().map(|p| (p.rel.clone(), p.index.clone())).collect();
-        cache_error = save_cache(path, &cache).err().map(|e| e.to_string());
+        cache_error = save_cache(path, &CacheRef::new(&packages)).err().map(|e| e.to_string());
     }
 
     let conflicts = find_conflicts(&packages);
@@ -401,8 +412,7 @@ pub fn apply_details(lib: &mut Library, rel: &str, mut index: PackageIndex) -> b
 
 /// Guarda la caché con el estado actual de la biblioteca.
 pub fn save_library_cache(lib: &Library, cache_path: &Path) -> std::io::Result<()> {
-    let cache = Cache { version: CACHE_VERSION, entries: lib.packages.iter().map(|p| (p.rel.clone(), p.index.clone())).collect() };
-    save_cache(cache_path, &cache)
+    save_cache(cache_path, &CacheRef::new(&lib.packages))
 }
 
 fn find_conflicts(packages: &[PackageFile]) -> Vec<Conflict> {

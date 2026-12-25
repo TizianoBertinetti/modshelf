@@ -314,7 +314,7 @@ pub async fn run_install(
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
     let items = build_install_items(&lock(&state.staged)?, &choices)?;
     let backups = backup_root(&state)?;
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let r = blocking(move || Ok(s4core::install::install(&mods, &items, &backups)?)).await?;
     record_restore(
         &state,

@@ -66,7 +66,7 @@ pub async fn refresh_files(
         return Err("Ruta no permitida".into());
     }
     let _turn = REFRESHING.lock().await;
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let start = std::time::Instant::now();
     let mut lib = lock(&state.library)?
         .take()
@@ -121,7 +121,7 @@ pub async fn load_library(
     })
     .await?;
     let dto = to_dto(&lib, ms);
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     *lock(&state.library)? = Some(lib);
     start_details(&app);
     if lock(&state.details)?.is_none() {

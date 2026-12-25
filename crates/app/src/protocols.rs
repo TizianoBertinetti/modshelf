@@ -1,6 +1,6 @@
 //! Protocolos custom de Tauri (`thumb:`, `tray:`, `cas3d:`) y helpers CORS/MIME.
 
-use dbpf::{Package, ResourceKey};
+use dbpf::ResourceKey;
 use tauri::http::{Request, Response};
 use tauri::Manager;
 
@@ -226,29 +226,9 @@ pub fn thumb_response(app: &tauri::AppHandle, req: &Request<Vec<u8>>) -> Respons
     }) else {
         return empty_404();
     };
-    let Ok(mut open) = lock(&state.open) else {
+    let Some(data) = state.open.read(p, &path, &key) else {
         return empty_404();
     };
-    if !open.contains_key(&p) {
-        if open.len() > 24 {
-            open.clear();
-        }
-        let Ok(pkg) = Package::open(&path) else {
-            return empty_404();
-        };
-        let map = pkg.entries().iter().map(|e| (e.key, e.clone())).collect();
-        open.insert(p, (pkg, map));
-    }
-    let Some((pkg, map)) = open.get_mut(&p) else {
-        return empty_404();
-    };
-    let Some(entry) = map.get(&key).cloned() else {
-        return empty_404();
-    };
-    let Ok(data) = pkg.read(&entry) else {
-        return empty_404();
-    };
-    drop(open);
     thumb_body(data, want_alpha, origin)
 }
 

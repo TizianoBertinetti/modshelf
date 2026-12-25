@@ -73,7 +73,7 @@ pub async fn remove_items(
         (lib.root.join(&f.rel), f.rel.clone())
     };
     // Se sueltan los archivos abiertos para las miniaturas antes de reemplazar nada.
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let backups = backup_root(&state)?;
     let (r, rel) =
         blocking(move || Ok((s4core::edit::remove_items(&path, &rel, &keys, &backups)?, rel)))
@@ -136,7 +136,7 @@ pub async fn set_random(state: State<'_, AppState>, groups: Vec<RemoveGroup>, al
     if jobs.is_empty() {
         return Err("No elegiste ninguna prenda.".into());
     }
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let backups = backup_root(&state)?;
     let (moved, items, changed, failed) = blocking(move || {
         let (mut moved, mut items, mut changed, mut failed) = (Vec::new(), 0, 0, Vec::new());
@@ -195,7 +195,7 @@ pub async fn remove_items_bulk(
     if jobs.is_empty() {
         return Err("No hay ítems para quitar.".into());
     }
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let backups = backup_root(&state)?;
     let out = blocking(move || Ok(run_bulk_removal(&app, jobs, &backups))).await?;
     for (rel, e) in &out.failed {
@@ -331,7 +331,7 @@ pub async fn merge_files(
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
     let target = resolve_merge_target(&mods, &inputs, existing, &folder, &name)?;
     let w = map_merge_winners(&order, winners)?;
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let backups = backup_root(&state)?;
     let rel = target.rel.clone();
     let count = order.len();
@@ -445,7 +445,7 @@ pub async fn resolve_conflicts(
         return Err("No hay conflictos elegidos.".into());
     }
     let (kept, files) = collect_conflict_drops(&state, &choices)?;
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let backups = backup_root(&state)?;
     let r = blocking(move || Ok(s4core::edit::drop_keys(&files, &backups)?)).await?;
     let label = match kept {
@@ -548,7 +548,7 @@ pub async fn move_items(
     }
     let src = package_paths(&state, &[p])?.remove(0);
     let (target, exists) = resolve_move_target(&state, &src, dest, name)?;
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let backups = backup_root(&state)?;
     let dest_rel = target.rel.clone();
     let src_rel = src.rel.clone();

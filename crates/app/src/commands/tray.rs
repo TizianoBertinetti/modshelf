@@ -165,8 +165,9 @@ pub async fn sim_outfit(
     blocking(move || {
         let sims = sim::household(&dir, &id)?;
         let s = sims.get(sim).ok_or("No existe ese Sim.")?;
-        let (body_shape, shaped) =
-            sim::Resolver::new(lib.clone()).sim_shape(s, body_prefix(s.age, s.gender));
+        let mut resolver = sim::Resolver::new(lib);
+        let (body_shape, shaped) = resolver.sim_shape(s, body_prefix(s.age, s.gender));
+        let (lib, instances) = resolver.into_parts();
         let shape = format!("{}-{sim}", id.to_ascii_lowercase());
         crate::pose::remember_shape(shape.clone(), body_shape);
         if s.outfits.is_empty() {
@@ -180,7 +181,6 @@ pub async fn sim_outfit(
                     .position(|o| o.category == 0)
                     .unwrap_or(0)
             });
-        let instances = s4core::tray::item_instances(&lib);
         let game = crate::game::game_index().ok();
         let parts = s.outfits[oi]
             .parts

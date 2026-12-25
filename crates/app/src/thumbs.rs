@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use dbpf::{Package, ResourceKey};
-use s4core::Library;
+use s4core::{Library, PackageFile};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -36,6 +37,12 @@ pub struct ThumbStore {
     index_path: PathBuf,
     index: StoreIndex,
     data: File,
+}
+
+impl FileThumbs {
+    fn bytes(&self) -> u64 {
+        self.entries.values().map(|&(_, l)| l as u64).sum()
+    }
 }
 
 /// Lo que ocupa la copia y cuánto falta.
@@ -136,58 +143,41 @@ impl ThumbStore {
         e
     }
 
-    /// Copia lo que falta. `progress(hechos, total)`; `stop()` corta entre archivos.
-    /// Devuelve cuántos archivos se leyeron.
-    pub fn sync(&mut self, lib: &Library, progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> std::io::Result<usize> {
-        // Lo que ya no está en Mods se descarta.
+    /// Olvida lo que ya no está en Mods y devuelve lo que falta copiar: (archivo, miniaturas).
+    fn pending(&mut self, lib: &Library) -> Vec<(usize, Vec<ResourceKey>)> {
         let live: std::collections::HashSet<&str> = lib.packages.iter().map(|p| p.rel.as_str()).collect();
         let gone: Vec<String> = self.index.files.keys().filter(|r| !live.contains(r.as_str())).cloned().collect();
         for r in gone {
             if let Some(f) = self.index.files.remove(&r) {
-                self.index.wasted += f.entries.values().map(|&(_, l)| l as u64).sum::<u64>();
+                self.index.wasted += f.bytes();
             }
         }
-        let todo: Vec<(usize, Vec<ResourceKey>)> = wanted(lib)
+        wanted(lib)
             .into_iter()
             .filter(|(p, keys)| !self.current(lib, *p).is_some_and(|f| keys.iter().all(|k| f.entries.contains_key(k))))
-            .collect();
-        let total = todo.len();
-        let mut read = 0;
-        let mut last_save = std::time::Instant::now();
-        for (n, (p, keys)) in todo.into_iter().enumerate() {
-            if stop() {
-                break;
-            }
-            progress(n, total);
-            let pkg_file = &lib.packages[p];
-            let Ok(mut pkg) = Package::open(lib.root.join(&pkg_file.rel)) else { continue };
-            let map: HashMap<ResourceKey, dbpf::IndexEntry> = pkg.entries().iter().map(|e| (e.key, e.clone())).collect();
-            let mut entries: Vec<dbpf::IndexEntry> = keys.iter().filter_map(|k| map.get(k).cloned()).collect();
-            // En orden de posición: casi secuencial en un disco mecánico.
-            entries.sort_by_key(|e| e.offset);
-            let mut out = FileThumbs { size: pkg_file.index.size, modified: pkg_file.index.modified, entries: HashMap::new() };
-            let mut pos = self.data.seek(SeekFrom::End(0))?;
-            for e in entries {
-                let Ok(bytes) = pkg.read(&e) else { continue };
-                self.data.write_all(&bytes)?;
-                out.entries.insert(e.key, (pos, bytes.len() as u32));
-                pos += bytes.len() as u64;
-            }
-            if let Some(old) = self.index.files.insert(pkg_file.rel.clone(), out) {
-                self.index.wasted += old.entries.values().map(|&(_, l)| l as u64).sum::<u64>();
-            }
-            read += 1;
-            if last_save.elapsed().as_secs() >= 20 {
-                self.save()?;
-                last_save = std::time::Instant::now();
-            }
+            .collect()
+    }
+
+    /// Agrega las miniaturas de un archivo y olvida las que tenía.
+    fn append(&mut self, file: &PackageFile, thumbs: Vec<(ResourceKey, Vec<u8>)>) -> std::io::Result<()> {
+        let mut out = FileThumbs { size: file.index.size, modified: file.index.modified, entries: HashMap::new() };
+        let mut pos = self.data.seek(SeekFrom::End(0))?;
+        for (key, bytes) in thumbs {
+            self.data.write_all(&bytes)?;
+            out.entries.insert(key, (pos, bytes.len() as u32));
+            pos += bytes.len() as u64;
         }
-        progress(total, total);
+        if let Some(old) = self.index.files.insert(file.rel.clone(), out) {
+            self.index.wasted += old.bytes();
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
         if self.index.wasted > 64 << 20 && self.index.wasted * 3 > self.data.metadata()?.len() {
             self.compact()?;
         }
-        self.save()?;
-        Ok(read)
+        self.save()
     }
 
     fn save(&mut self) -> std::io::Result<()> {
@@ -232,9 +222,76 @@ impl ThumbStore {
     }
 }
 
+/// Las miniaturas pedidas de un `.package`; `None` si no se puede abrir.
+fn read_thumbs(path: &Path, keys: &[ResourceKey]) -> Option<Vec<(ResourceKey, Vec<u8>)>> {
+    let mut pkg = Package::open(path).ok()?;
+    let map: HashMap<ResourceKey, dbpf::IndexEntry> = pkg.entries().iter().map(|e| (e.key, e.clone())).collect();
+    let mut entries: Vec<dbpf::IndexEntry> = keys.iter().filter_map(|k| map.get(k).cloned()).collect();
+    // En orden de posición: casi secuencial en un disco mecánico.
+    entries.sort_by_key(|e| e.offset);
+    Some(entries.iter().filter_map(|e| Some((e.key, pkg.read(e).ok()?))).collect())
+}
+
+/// Copia lo que falta. `progress(hechos, total)`; `stop()` corta entre archivos.
+/// Devuelve cuántos archivos se leyeron.
+///
+/// Mods se lee sin tomar el candado: mientras dura la copia, la grilla ya usa lo copiado.
+/// Quien apaga la copia o cambia de carpeta pide `stop()` antes de soltar `store`.
+pub fn sync(store: &Mutex<Option<ThumbStore>>, lib: &Library, progress: &dyn Fn(usize, usize), stop: &dyn Fn() -> bool) -> std::io::Result<usize> {
+    let with_store = |f: &mut dyn FnMut(&mut ThumbStore) -> std::io::Result<()>| -> std::io::Result<bool> {
+        let mut guard = store.lock().map_err(|_| std::io::Error::other("la copia de miniaturas quedó inutilizable"))?;
+        match guard.as_mut() {
+            Some(s) if !stop() => f(s).map(|()| true),
+            _ => Ok(false),
+        }
+    };
+    let mut todo = Vec::new();
+    with_store(&mut |s| {
+        todo = s.pending(lib);
+        Ok(())
+    })?;
+    let total = todo.len();
+    let mut read = 0;
+    let mut last_save = std::time::Instant::now();
+    for (n, (p, keys)) in todo.into_iter().enumerate() {
+        if stop() {
+            break;
+        }
+        progress(n, total);
+        let file = &lib.packages[p];
+        let Some(thumbs) = read_thumbs(&lib.root.join(&file.rel), &keys) else { continue };
+        let mut thumbs = Some(thumbs);
+        let save = last_save.elapsed().as_secs() >= 20;
+        let going = with_store(&mut |s| {
+            s.append(file, thumbs.take().unwrap_or_default())?;
+            if save { s.save() } else { Ok(()) }
+        })?;
+        if !going {
+            break;
+        }
+        read += 1;
+        if save {
+            last_save = std::time::Instant::now();
+        }
+    }
+    progress(total, total);
+    if let Some(s) = store.lock().ok().as_mut().and_then(|g| g.as_mut()) {
+        s.finish()?;
+    }
+    Ok(read)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn open(cache: &Path) -> Mutex<Option<ThumbStore>> {
+        Mutex::new(Some(ThumbStore::open(cache, "t").unwrap()))
+    }
+
+    fn with<T>(s: &Mutex<Option<ThumbStore>>, f: impl FnOnce(&mut ThumbStore) -> T) -> T {
+        f(s.lock().unwrap().as_mut().unwrap())
+    }
 
     #[test]
     fn copies_serves_and_refreshes_changed_files() {
@@ -265,16 +322,25 @@ mod tests {
         lib.packages[0].index.items.push(item.clone());
 
         let cache = d.join("cache");
-        let mut s = ThumbStore::open(&cache, "t").unwrap();
-        assert_eq!(s.estimate(&lib).count, 1);
-        assert_eq!(s.estimate(&lib).stored, 0);
-        assert_eq!(s.sync(&lib, &|_, _| {}, &|| false).unwrap(), 1);
-        assert_eq!(s.get(&lib, 0, &key).unwrap(), b"\xFF\xD8jpeg-1");
+        let s = open(&cache);
+        assert_eq!(with(&s, |s| s.estimate(&lib)).count, 1);
+        assert_eq!(with(&s, |s| s.estimate(&lib)).stored, 0);
+        assert_eq!(sync(&s, &lib, &|_, _| {}, &|| false).unwrap(), 1);
+        assert_eq!(with(&s, |s| s.get(&lib, 0, &key)).unwrap(), b"\xFF\xD8jpeg-1");
         // Sin cambios no se vuelve a leer nada, también al reabrir.
         drop(s);
-        let mut s = ThumbStore::open(&cache, "t").unwrap();
-        assert_eq!(s.sync(&lib, &|_, _| {}, &|| false).unwrap(), 0);
-        assert_eq!(s.estimate(&lib).stored, 1);
+        let s = open(&cache);
+        assert_eq!(sync(&s, &lib, &|_, _| {}, &|| false).unwrap(), 0);
+        assert_eq!(with(&s, |s| s.estimate(&lib)).stored, 1);
+
+        // Mientras copia, la grilla puede usar lo que ya está
+        let asked = std::cell::Cell::new(false);
+        let during = |_, _| {
+            assert!(s.try_lock().is_ok());
+            asked.set(true);
+        };
+        sync(&s, &lib, &during, &|| false).unwrap();
+        assert!(asked.get());
 
         // El archivo cambia: la copia vieja deja de servirse hasta volver a copiar.
         let mut w = dbpf::PackageWriter::new();
@@ -282,9 +348,12 @@ mod tests {
         w.write_to_path(&file).unwrap();
         let mut lib = s4core::scan(&mods, None, &|_, _| {});
         lib.packages[0].index.items.push(item);
-        assert!(s.get(&lib, 0, &key).is_none());
-        assert_eq!(s.sync(&lib, &|_, _| {}, &|| false).unwrap(), 1);
-        assert_eq!(s.get(&lib, 0, &key).unwrap(), b"\xFF\xD8jpeg-dos");
+        assert!(with(&s, |s| s.get(&lib, 0, &key)).is_none());
+        assert_eq!(sync(&s, &lib, &|_, _| {}, &|| true).unwrap(), 0, "si se pidió parar no copia");
+        assert_eq!(sync(&Mutex::new(None), &lib, &|_, _| {}, &|| false).unwrap(), 0, "apagada no copia");
+        assert_eq!(sync(&s, &lib, &|_, _| {}, &|| false).unwrap(), 1);
+        assert_eq!(with(&s, |s| s.get(&lib, 0, &key)).unwrap(), b"\xFF\xD8jpeg-dos");
+        *s.lock().unwrap() = None;
 
         assert!(ThumbStore::remove(&cache, "t") > 0);
     }

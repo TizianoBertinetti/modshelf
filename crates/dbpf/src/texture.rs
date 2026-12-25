@@ -299,22 +299,14 @@ pub fn downscale(mut img: Image, max_width: u32) -> Image {
 /// PNG RGBA sin filtro (para mostrar o guardar una textura).
 pub fn encode_png(img: &Image) -> Vec<u8> {
     use std::io::Write;
-    fn crc(data: &[u8]) -> u32 {
-        let mut c = 0xFFFF_FFFFu32;
-        for &b in data {
-            c ^= b as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            }
-        }
-        !c
-    }
     let chunk = |out: &mut Vec<u8>, tag: &[u8], data: &[u8]| {
         out.extend((data.len() as u32).to_be_bytes());
-        let mut td = tag.to_vec();
-        td.extend_from_slice(data);
-        out.extend(&td);
-        out.extend(crc(&td).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(tag);
+        crc.update(data);
+        out.extend_from_slice(tag);
+        out.extend_from_slice(data);
+        out.extend(crc.sum().to_be_bytes());
     };
     let mut raw = Vec::with_capacity(img.rgba.len() + img.height as usize);
     for row in img.rgba.chunks_exact(img.width as usize * 4) {

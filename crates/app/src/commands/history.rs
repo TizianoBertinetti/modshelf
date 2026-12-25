@@ -131,7 +131,7 @@ pub async fn history_undo(app: AppHandle, id: u64) -> AppResult<UndoDto> {
         if lock(&state.library)?.is_none() {
             return Err("Todavía no se escaneó Mods".into());
         }
-        lock(&state.open)?.clear();
+        state.open.close_all()?;
         let mut h = History::load(&folders.backups)?;
         let undone = h.undo(id, &folders)?;
         // Los archivos ya volvieron: si no se puede guardar, igual hay que actualizar la biblioteca.

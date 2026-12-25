@@ -38,7 +38,7 @@ fn check_rels(root: &std::path::Path, rels: &[String]) -> AppResult<()> {
 
 /// Vuelve a leer esos archivos en la biblioteca (los que ya no están se sacan).
 pub(crate) fn refresh(state: &AppState, rels: &[String]) -> AppResult<LibraryDto> {
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     let mut guard = lock(&state.library)?;
     let lib = guard.as_mut().ok_or("Todavía no se escaneó Mods")?;
     s4core::update_files(lib, rels);

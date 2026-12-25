@@ -34,6 +34,11 @@ impl Resolver {
         Resolver { lib, instances, opened: HashMap::new(), shape_keys: None, assets: None }
     }
 
+    /// Devuelve la biblioteca y sus prendas por instancia, para no volver a armarlas.
+    pub fn into_parts(self) -> (Library, HashMap<u64, Vec<(usize, usize)>>) {
+        (self.lib, self.instances)
+    }
+
     /// Primero Mods (gana el CC y los reemplazos por defecto), después el juego.
     pub fn locate(&self, inst: u64) -> Option<Src> {
         if let Some(&(p, i)) = self.instances.get(&inst).and_then(|v| v.first()) {

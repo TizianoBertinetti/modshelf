@@ -96,7 +96,7 @@ pub async fn set_thumbs_on_ssd(
     if let Some(job) = lock(&state.thumb_job)?.take() {
         job.store(true, Ordering::Relaxed);
     }
-    // Espera a que la copia en curso suelte el archivo (corta entre un .package y el siguiente).
+    // La copia en curso ya no escribe más: mira el aviso de arriba antes de cada archivo.
     let mut store = lock(&state.thumbs)?;
     *store = None;
     let mods = lock(&state.mods)?.clone();
@@ -146,7 +146,7 @@ pub fn set_mods_dir(state: State<'_, AppState>, path: Option<String>) -> AppResu
         job.store(true, Ordering::Relaxed);
     }
     *lock(&state.thumbs)? = None;
-    lock(&state.open)?.clear();
+    state.open.close_all()?;
     lock(&state.staged)?.clear();
     *lock(&state.organize_plan)? = None;
     *lock(&state.library)? = None;
