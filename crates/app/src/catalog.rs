@@ -6,9 +6,10 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://api.curseforge.com";
@@ -107,7 +108,8 @@ fn game_id(key: &str) -> Result<u64, String> {
 
 /// Comprueba la clave: sirve si se puede leer la lista de juegos.
 pub fn check_key(key: &str) -> Result<(), String> {
-    game_id(key).map(|_| ())
+    // Sin pasar por `game_id`: recuerda la respuesta de cualquier clave anterior
+    get(key, "/v1/games", &[("pageSize", "1".into())]).map(|_| ())
 }
 
 #[derive(Serialize)]
@@ -348,10 +350,24 @@ pub struct Download {
 
 /// Un comprimido que trae .package o .ts4script. En los .zip la lista de archivos está al
 /// final y sin comprimir; en .rar y .7z puede estar comprimida, así que esos se aceptan.
-fn archive_has_mods(path: &Path, ext: &str) -> bool {
+/// La respuesta se recuerda: la carpeta se mira cada pocos segundos.
+fn archive_has_mods(path: &Path, ext: &str, size: u64, modified: SystemTime) -> bool {
+    type Seen = HashMap<PathBuf, (u64, SystemTime, bool)>;
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
     if ext != "zip" {
         return true;
     }
+    if let Some(&(s, m, has)) = SEEN.lock().unwrap().get(path) {
+        if (s, m) == (size, modified) {
+            return has;
+        }
+    }
+    let has = zip_lists_mods(path);
+    SEEN.lock().unwrap().insert(path.to_path_buf(), (size, modified, has));
+    has
+}
+
+fn zip_lists_mods(path: &Path) -> bool {
     let Ok(mut f) = std::fs::File::open(path) else { return false };
     let len = f.metadata().map_or(0, |m| m.len());
     let tail = len.min(4 << 20);
@@ -388,7 +404,7 @@ pub fn recent_downloads(days: u64, installed: &dyn Fn(&str) -> bool) -> Vec<Down
         let kind = match ext.as_str() {
             "package" => "package",
             "ts4script" => "script",
-            "zip" | "rar" | "7z" if archive_has_mods(&e.path(), &ext) => "archive",
+            "zip" | "rar" | "7z" if archive_has_mods(&e.path(), &ext, meta.len(), modified) => "archive",
             _ => continue,
         };
         out.push(Download {
@@ -488,9 +504,9 @@ mod tests {
         let without = d.join("sin.zip");
         std::fs::write(&with, [&[0u8; 100][..], b"PK\x01\x02 Pelo/Pelo_Largo.PACKAGE"].concat()).unwrap();
         std::fs::write(&without, [&[0u8; 100][..], b"PK\x01\x02 juego/setup.exe"].concat()).unwrap();
-        assert!(archive_has_mods(&with, "zip"));
-        assert!(!archive_has_mods(&without, "zip"));
-        assert!(archive_has_mods(&without, "rar"));
+        assert!(archive_has_mods(&with, "zip", 1, UNIX_EPOCH));
+        assert!(!archive_has_mods(&without, "zip", 1, UNIX_EPOCH));
+        assert!(archive_has_mods(&without, "rar", 1, UNIX_EPOCH));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -337,11 +337,12 @@ function orgShow() {
   const d = $("#orgDirs"); if (d) d.onchange = () => { ORG.folders = d.checked; orgPlan(); };
   const g = $("#orgGo"); if (g) g.onclick = orgApply;
 }
+const orgOpen = () => $("#backdrop").classList.contains("show") && $("#modal")?.dataset.kind === "org";
 async function orgPlan() {
   ORG.plan = null; ORG.error = ""; orgShow();
   try { ORG.plan = await TAURI.core.invoke("plan_organize", { byCreator: ORG.byCreator, includeFolders: ORG.folders }); }
   catch (e) { ORG.error = "No se pudo armar el orden: " + e; }
-  if ($("#modal")?.dataset.kind === "org") orgShow();
+  if (orgOpen()) orgShow();
 }
 export function openOrganize() {
   if (!TAURI || !store.L) return;
@@ -359,7 +360,7 @@ async function orgApply() {
   } catch (e) {
     ORG.busy = false;
     toast("No se pudo ordenar: " + e);
-    if ($("#modal")?.dataset.kind === "org") orgPlan();
+    if (orgOpen()) orgPlan();
   }
 }
 

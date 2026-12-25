@@ -371,8 +371,9 @@ async fn switch_off(state: &AppState, from: Vec<String>, to: Vec<String>) -> App
     let off = off_root(state)?;
     let a: BTreeSet<String> = from.into_iter().collect();
     let b: BTreeSet<String> = to.into_iter().collect();
-    let on_again: Vec<String> = a.difference(&b).cloned().collect();
-    let off_now: Vec<String> = b.difference(&a).cloned().collect();
+    // La persona pudo borrar o activar alguno a mano: sin saltearlos, la búsqueda quedaba trabada
+    let on_again = s4core::disable::movable(&off, &mods, a.difference(&b).cloned().collect());
+    let off_now = s4core::disable::movable(&mods, &off, b.difference(&a).cloned().collect());
     std::fs::create_dir_all(&off)?;
     for r in on_again.iter().chain(&off_now) {
         validate_target_in_mods(&mods, r)?;

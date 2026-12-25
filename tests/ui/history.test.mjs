@@ -70,9 +70,12 @@ test("si falla, lo informa y el cambio se conserva para reintentar", async () =>
 });
 
 test("con el juego abierto no llama al backend", async () => {
-  const { h } = setup({ entries: [entry(1)], gameOpen: true, undo: () => assert.fail("no debía llamarse") });
+  let calls = 0;
+  const { h, log } = setup({ entries: [entry(1)], gameOpen: true, undo: async () => { calls++; return {}; } });
   await h.refresh();
   assert.equal(await h.undo(), false);
+  assert.equal(calls, 0);
+  assert.deepEqual(log, []);
   assert.equal(pendingTop(h.entries).id, 1);
 });
 

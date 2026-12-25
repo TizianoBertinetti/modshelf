@@ -269,13 +269,18 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Ids de 64 bits que aparecen en los archivos de datos de la entrada.
+/// Cuáles de los ids de `wanted` aparecen en los archivos de datos de la entrada.
 ///
 /// No hace falta entender todo el formato: se prueba cada posición como entero de 8 bytes y
-/// como varint, y después solo cuentan los que coinciden con un ítem de Mods. Los ids menores
+/// como varint, y solo se guardan los que coinciden con un ítem de Mods. Los ids menores
 /// a 2^32 se descartan porque coincidirían por azar.
-pub fn tray_refs(dir: &Path, entry: &TrayEntry) -> Vec<u64> {
+pub fn tray_refs(dir: &Path, entry: &TrayEntry, wanted: &HashMap<u64, Vec<ItemRef>>) -> Vec<u64> {
     let mut ids = Vec::new();
+    let mut check = |v: u64| {
+        if v >> 32 != 0 && wanted.contains_key(&v) {
+            ids.push(v);
+        }
+    };
     for name in &entry.files {
         let lower = name.to_ascii_lowercase();
         if !(lower.ends_with(".householdbinary") || lower.ends_with(".blueprint") || lower.ends_with(".room")) {
@@ -284,17 +289,16 @@ pub fn tray_refs(dir: &Path, entry: &TrayEntry) -> Vec<u64> {
         let Ok(b) = std::fs::read(dir.join(name)) else { continue };
         for i in 0..b.len() {
             if let Some(w) = b.get(i..i + 8) {
-                ids.push(u64::from_le_bytes(w.try_into().unwrap()));
+                check(u64::from_le_bytes(w.try_into().unwrap()));
             }
             let mut j = i;
             if let Some(v) = varint(&b, &mut j) {
                 if j - i >= 5 {
-                    ids.push(v);
+                    check(v);
                 }
             }
         }
     }
-    ids.retain(|&v| v >> 32 != 0);
     ids.sort_unstable();
     ids.dedup();
     ids
@@ -526,6 +530,7 @@ mod tests {
         assert_eq!(e.files.len(), 3);
         assert_eq!(e.sim_images, vec![Some("0x00000013!0x00000000c3d2d79b.sgi".to_string())]);
         assert_eq!(decode_image(&std::fs::read(d.join(e.image.as_ref().unwrap())).unwrap()).unwrap(), jpeg);
-        assert!(tray_refs(&d, e).contains(&0xDEAD_BEEF_0000_0001));
+        let wanted = HashMap::from([(0xDEAD_BEEF_0000_0001, vec![(0, 0)]), (0xDEAD_BEEF_0000_0002, vec![(0, 1)])]);
+        assert_eq!(tray_refs(&d, e, &wanted), vec![0xDEAD_BEEF_0000_0001]);
     }
 }

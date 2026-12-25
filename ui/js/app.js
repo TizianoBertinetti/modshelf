@@ -77,7 +77,7 @@ function showLibrary(lib) {
   S.sel.clear(); S.active = null;
   refreshChrome(); renderView(true);
   const sc = $("#scroll"); if (sc && s && s.scroll) { sc.scrollTop = s.scroll; drawVisible(); }
-  if (store.TR && !store.L.pending) loadTray();
+  if ((store.TR || store.trError) && !store.L.pending) loadTray();
 }
 
 /* ------------------------------ Registro de hooks ------------------------------ */
@@ -92,7 +92,6 @@ Object.assign(hooks, {
 
 /* ------------------------------ Enlaces globales y arranque ------------------------------ */
 $$(".nav").forEach(n => n.onclick = () => go(n.dataset.go));
-$$(".flow").forEach(b => b.onclick = () => { const f = b.dataset.flow; if (f === "merge") openWizard(); else go(f); });
 $("#cachePill").onclick = clearCache;
 $("#undoBtn").onclick = undo;
 $("#themeBtn").onclick = () => {

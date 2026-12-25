@@ -237,7 +237,8 @@ fn scan_impl(mods: &Path, cache_path: Option<&Path>, workers: usize, quick: bool
             cache
                 .entries
                 .get(&f.rel)
-                .filter(|c| c.size == f.size && c.modified == f.modified && (quick || !c.partial))
+                // Un archivo que no se pudo leer se vuelve a probar: quizás otro programa lo tenía abierto
+                .filter(|c| c.size == f.size && c.modified == f.modified && (quick || !c.partial) && c.error.is_none())
                 .cloned()
         })
         .collect();

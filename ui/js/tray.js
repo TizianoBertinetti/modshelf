@@ -15,9 +15,13 @@ const tuIsObjectCat = cat => cat === "Objetos" || cat === "Asientos" || cat === 
 
 export async function loadTray() {
   if (!TAURI || store.trLoading) return;
-  store.trLoading = true;
-  try { store.TR = await TAURI.core.invoke("load_tray"); linkTray(); }
-  catch (e) { if (S.view === "tray") toast("No se pudo leer la carpeta Tray: " + e); }
+  store.trLoading = true; store.trError = "";
+  let lib;
+  do { // si Mods cambió mientras se leía, los datos ya no sirven
+    lib = store.L;
+    try { const TR = await TAURI.core.invoke("load_tray"); if (lib === store.L) { store.TR = TR; store.trLib = lib; linkTray(); } }
+    catch (e) { store.trError = String(e); }
+  } while (lib !== store.L && !store.L.pending && !store.trError);
   store.trLoading = false;
   if (S.view === "tray") hooks.renderView?.(true);
   else if (S.view === "explorer") hooks.renderInsp?.();
@@ -55,6 +59,12 @@ function renderTrayRows() {
 }
 export function renderTray() {
   const v = $("#view"), TR = store.TR, L = store.L;
+  if (!TR && store.trError) {
+    v.innerHTML = `<div class="page"><h1>Tray</h1><div class="empty"><div><h3>No se pudo leer tu carpeta Tray</h3><p class="muted" style="margin:6px 0 12px">${esc(store.trError)}</p><button class="btn" id="trRetry">Reintentar</button></div></div></div>`;
+    $("#trRetry").onclick = () => { store.trError = ""; renderTray(); };
+    return;
+  }
+  if (TR && store.trLib !== L && !L.pending && !store.trError) loadTray();
   if (!TR) { v.innerHTML = `<div class="page"><h1>Tray</h1><p class="sub">${L && L.pending ? "Primero se terminan de leer los ítems de Mods; después se lee Tray." : "Leyendo tu carpeta Tray…"}</p></div>`; if (L && !L.pending) loadTray(); return; }
   if (!TR.exists || !TR.entries.length) { v.innerHTML = `<div class="page"><h1>Tray</h1><div class="empty"><div><h3>No hay nada guardado en Tray</h3><p class="muted" style="margin-top:6px;font-size:.94rem">Cuando guardes una familia, un terreno o una habitación en la biblioteca del juego, aparece acá con el CC que usa.<br><span class="mono" style="font-size:.88rem">${esc(TR.path)}</span></p></div></div></div>`; return; }
   const withCC = TR.entries.filter(e => e.ids.length).length, used = TRUSE.size;
@@ -74,6 +84,7 @@ export function renderTray() {
 function tuBlockedReason() {
   if (store.L && store.L.pending) return "Todavía se están leyendo archivos de tu carpeta Mods, así que esta lista de CC sin usar puede estar incompleta. Esperá a que termine el escaneo para quitar ítems en bloque.";
   if (!store.TR) return "Todavía no se leyó tu carpeta Tray, así que no se sabe qué CC usan tus familias.";
+  if (store.trLib !== store.L) return "Tus mods cambiaron y se está volviendo a leer Tray. Esperá un momento.";
   return null;
 }
 function renderTrayUnused(el, focusSel) {

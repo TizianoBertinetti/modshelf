@@ -70,7 +70,7 @@ export function htmlText(html) {
 }
 
 export const D = { merges: new Map(), items: new Map(), files: new Map(), root: null, conflicts: [] };
-export const store = { L: null, TR: null, IN: null, WZ: null, RS_BUSY: false, trLoading: false };
+export const store = { L: null, TR: null, IN: null, WZ: null, RS_BUSY: false, trLoading: false, trError: "", trLib: null };
 export const TRUSE = new Map();
 export const TS = { q: "", sort: "name", open: null };
 export const TU = { cats: new Set(), seenCats: new Set(), creator: "", excluded: new Set(), page: 0, busy: false, opening: false };

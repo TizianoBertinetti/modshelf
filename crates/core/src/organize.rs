@@ -203,22 +203,26 @@ pub fn apply(mods: &Path, moves: &[Move]) -> std::io::Result<()> {
 }
 
 /// Devuelve cada archivo a su lugar de antes. Se saltea el que ya no está donde se dejó.
-/// Devuelve cuántos volvieron.
+/// Devuelve cuántos volvieron. Si uno falla, los que ya habían vuelto quedan como estaban.
 pub fn undo(mods: &Path, moves: &[Move]) -> std::io::Result<usize> {
-    let mut back = 0;
+    let mut done: Vec<&Move> = Vec::new();
     for m in moves.iter().rev() {
         let (now, before) = (rel_in(mods, &m.to), rel_in(mods, &m.from));
         if !now.is_file() || before.exists() {
             continue;
         }
-        if let Some(p) = before.parent() {
-            std::fs::create_dir_all(p)?;
+        let r = before.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::rename(&now, &before));
+        if let Err(e) = r {
+            for d in done.iter().rev() {
+                let _ = std::fs::rename(rel_in(mods, &d.from), rel_in(mods, &d.to));
+            }
+            remove_empty_dirs(mods, moves.iter().map(|m| m.from.as_str()));
+            return Err(e);
         }
-        std::fs::rename(&now, &before)?;
-        back += 1;
+        done.push(m);
     }
     remove_empty_dirs(mods, moves.iter().map(|m| m.to.as_str()));
-    Ok(back)
+    Ok(done.len())
 }
 
 /// Borra las carpetas que quedaron vacías (solo si están vacías), sin salir de `mods`.
@@ -299,6 +303,27 @@ mod tests {
         let only_root = plan(&lib, true, false);
         assert_eq!(only_root.moves.len(), 3);
         assert_eq!(only_root.kept_folders, 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_undo_leaves_everything_as_it_was() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join("modshelf-organize-undo-fail");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Pelo")).unwrap();
+        let moves: Vec<Move> = ["a", "b"].iter().map(|n| Move { from: format!("Vieja\\{n}.package"), to: format!("Pelo\\{n}.package") }).collect();
+        for n in ["a", "b"] {
+            std::fs::write(root.join("Pelo").join(format!("{n}.package")), n).unwrap();
+        }
+        // Otro programa tiene abierto el segundo que se devuelve
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(root.join("Pelo").join("a.package")).unwrap();
+        assert!(undo(&root, &moves).is_err());
+        assert!(root.join("Pelo").join("b.package").is_file(), "el que ya había vuelto se deja donde estaba");
+        assert!(!root.join("Vieja").exists());
+        drop(held);
+        assert_eq!(undo(&root, &moves).unwrap(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 

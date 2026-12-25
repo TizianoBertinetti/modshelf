@@ -35,7 +35,7 @@ test("se puede saltar hasta el final, también con la carpeta vacía", () => {
 
 test("la tarjeta no tapa lo que señala ni se sale", () => {
   const view = { w: 1180, h: 760 }, card = { w: 360, h: 220 };
-  for (const hole of [{ x: 8, y: 120, w: 210, h: 38 }, { x: 1000, y: 10, w: 44, h: 44 }, { x: 860, y: 500, w: 300, h: 40 }]) {
+  for (const hole of [{ x: 8, y: 120, w: 210, h: 38 }, { x: 1000, y: 10, w: 44, h: 44 }, { x: 860, y: 500, w: 300, h: 40 }, { x: 200, y: 10, w: 800, h: 40 }, { x: 200, y: 700, w: 800, h: 40 }]) {
     const { x, y } = cardPlace(hole, card, view);
     assert.ok(x >= 0 && y >= 0 && x + card.w <= view.w && y + card.h <= view.h);
     assert.ok(x + card.w <= hole.x || x >= hole.x + hole.w || y + card.h <= hole.y || y >= hole.y + hole.h);

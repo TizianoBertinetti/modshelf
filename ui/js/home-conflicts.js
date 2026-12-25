@@ -76,7 +76,7 @@ export function renderHome() {
   $$("[data-goto]").forEach(b => b.onclick = () => hooks.go?.(b.dataset.goto));
   $$("[data-open]").forEach(b => b.onclick = () => openMerge(b.dataset.open));
   $$("[data-att]").forEach(b => b.onclick = () => att[+b.dataset.att].fn());
-  $$("[data-folder-open]").forEach(b => b.onclick = () => { S.view = "explorer"; S.loc = { type: "folder", path: b.dataset.folderOpen }; hooks.renderView?.(true); hooks.refreshChrome?.(); });
+  $$("[data-folder-open]").forEach(b => b.onclick = () => openFolder(b.dataset.folderOpen));
 }
 
 export function renderConflicts(focusId) {

@@ -125,6 +125,7 @@ void main(){
   const drawTris = m => { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0); };
   const drawLines = m => { lines(m); gl.bindVertexArray(m.vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.lines); gl.drawElements(gl.LINES, m.lineCount, gl.UNSIGNED_INT, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib); };
   const draw = () => {
+    if (st.raf) cancelAnimationFrame(st.raf); // snapshot() dibuja sin esperar el turno
     st.raf = 0;
     if (st.anim) {
       const a = st.anim, t = Math.min(1, (performance.now() - a.t0) / a.ms), e = 1 - Math.pow(1 - t, 3);
@@ -183,7 +184,7 @@ void main(){
       if (st.showBase && wireOnly) { gl.uniform1f(loc.alpha, 0.18); st.base.forEach(drawLines); }
       gl.disable(gl.BLEND); gl.depthMask(true); gl.uniform1i(loc.mode, 0);
     }
-    if (st.anim || st.spin) st.raf = requestAnimationFrame(draw);
+    if (st.anim || (st.spin && canvas.offsetParent)) st.raf = requestAnimationFrame(draw); // con la ventana cerrada no gira
     st.listeners.forEach(f => f(st));
   };
   const req = () => { if (!st.raf) st.raf = requestAnimationFrame(draw); };
@@ -208,7 +209,7 @@ void main(){
     // Girar por el camino corto.
     const ty = to.yaw ?? from.yaw, d = ((ty - from.yaw) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
     to = { ...from, ...to, yaw: from.yaw + d };
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.motion === "off") ms = 1;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.reduceMotion === "1") ms = 1;
     st.anim = { from, to, t0: performance.now(), ms }; req();
   };
   const frame = () => {
@@ -485,12 +486,14 @@ export async function open3D(it) {
   const onSkin = [5, 6, 7, 8].includes(info.bodyType);
   const showBody = $("#vxShowBody");
   v.setSkinColor(SKINS[VP.skin]?.c || SKINS[2].c);
+  let baseTok = 0;
   const loadBase = () => {
+    const my = ++baseTok;
     v.setZones(zoneSet(set));
     if (!set) { showBody.disabled = true; showBody.parentElement.title = "No hay cuerpo base para esta edad"; return; }
     const skip = skipOf();
     Promise.all(["head", "top", "bottom", "shoes"].filter(s => !skip.includes(s)).map(s => c3get(`${pre()}/base/${set}/${s}`).then(parseMeshes).catch(() => []))).then(parts => {
-      const list = parts.flat(); if (V3 !== v) return;
+      const list = parts.flat(); if (V3 !== v || my !== baseTok) return;
       if (!list.length) { showBody.disabled = true; showBody.parentElement.title = "No se encontró el juego instalado"; return; }
       v.setBase(list);
     });

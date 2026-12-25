@@ -70,6 +70,11 @@ pub fn enable(mods: &Path, off_root: &Path, rels: &[String]) -> std::io::Result<
     transfer(off_root, mods, rels)
 }
 
+/// Los que todavía se pueden pasar de `from` a `to`: están donde se los dejó y nadie ocupó su lugar.
+pub fn movable(from: &Path, to: &Path, rels: Vec<String>) -> Vec<String> {
+    rels.into_iter().filter(|r| rel_in(from, r).is_file() && !rel_in(to, r).exists()).collect()
+}
+
 /// Los mods desactivados: `(ruta relativa, tamaño)`, ordenados.
 pub fn list_disabled(off_root: &Path) -> Vec<(String, u64)> {
     let mut out = Vec::new();
@@ -168,6 +173,25 @@ mod tests {
         assert_eq!(std::fs::read(mods.join("Pelo").join("a.package")).unwrap(), b"A");
         assert!(list_disabled(&off).is_empty());
         assert!(disable(&mods, &off, &["x.txt".to_string()]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn movable_skips_what_the_user_already_moved() {
+        let base = std::env::temp_dir().join("modshelf-movable-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let (mods, off) = (base.join("Mods"), base.join("Off"));
+        for d in [&mods, &off] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(off.join("queda.package"), b"1").unwrap();
+        std::fs::write(off.join("repetido.package"), b"1").unwrap();
+        std::fs::write(mods.join("repetido.package"), b"2").unwrap();
+        let all = ["queda", "repetido", "borrado"].map(|n| format!("{n}.package")).to_vec();
+        let ok = movable(&off, &mods, all);
+        assert_eq!(ok, vec!["queda.package".to_string()]);
+        enable(&mods, &off, &ok).unwrap();
+        assert_eq!(std::fs::read(mods.join("repetido.package")).unwrap(), b"2");
         let _ = std::fs::remove_dir_all(&base);
     }
 

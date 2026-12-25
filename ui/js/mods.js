@@ -1,8 +1,10 @@
 /* ============================== Activar / desactivar, perfiles y copias exactas ============================== */
-import { $, $$, TAURI, S, D, store, esc, fmt, plural, toast, recorded, blocked, changed, hooks, itemThumb } from "./state.js";
+import { $, $$, TAURI, S, D, store, esc, fmt, plural, toast, recorded, blocked, changed, hooks, itemThumb, applyGuards } from "./state.js";
 import { openModal, closeModal } from "./modals.js";
 
 const base = r => r.split("\\").pop();
+/** La ventana que esperaba al backend sigue abierta. */
+const waiting = id => $("#backdrop").classList.contains("show") && !!$(id);
 const lib = lib => { hooks.showLibrary?.(lib); };
 
 /* ------------------------------ Desactivar / activar ------------------------------ */
@@ -37,7 +39,12 @@ export async function openDisabled() {
       <div class="off-list">${list.map((d, i) => `<label class="off-row"><input type="checkbox" data-off="${i}" ${sel.has(i) ? "checked" : ""}><span class="mono" title="${esc(d.rel)}">${esc(d.rel)}</span><span class="muted">${fmt(d.size)}</span></label>`).join("")}</div>`
       : `<p><b>No hay mods desactivados.</b></p><p class="muted">Desde el detalle de una prenda podés desactivar su archivo sin borrarlo.</p>`}</div>
       <div class="modal-f"><button class="btn" data-close>Cerrar</button>${list.length ? `<div style="display:flex;gap:8px"><button class="btn" id="offAll">${sel.size === list.length ? "Ninguno" : "Todos"}</button><button class="btn primary" id="onGo" data-write data-real data-off="${sel.size ? 0 : 1}">Activar ${sel.size ? plural(sel.size, "archivo", "archivos") : ""}</button></div>` : ""}</div>`, { wide: true, keep: true });
-    $$("[data-off]").forEach(c => c.onchange = () => { c.checked ? sel.add(+c.dataset.off) : sel.delete(+c.dataset.off); draw(); });
+    $$("[data-off]").forEach(c => c.onchange = () => { c.checked ? sel.add(+c.dataset.off) : sel.delete(+c.dataset.off); count(); });
+    const count = () => { // sin redibujar: se perderían el foco y el lugar en la lista
+      $("#offAll").textContent = sel.size === list.length ? "Ninguno" : "Todos";
+      const b = $("#onGo"); b.dataset.off = sel.size ? 0 : 1; b.textContent = `Activar ${sel.size ? plural(sel.size, "archivo", "archivos") : ""}`;
+      applyGuards($("#modal"));
+    };
     const all = $("#offAll"); if (all) all.onclick = () => { if (sel.size === list.length) sel.clear(); else list.forEach((_, i) => sel.add(i)); draw(); };
     const go = $("#onGo"); if (go) go.onclick = async () => { const rels = [...sel].map(i => list[i].rel); closeModal(); await setEnabled(rels, true); hooks.renderView?.(true); };
   };
@@ -79,10 +86,10 @@ export async function openProfiles() {
 
 /* ------------------------------ Copias exactas (arreglo en lote) ------------------------------ */
 export async function openDuplicates() {
-  openModal(`<div class="modal-h"><h2>Archivos duplicados exactos</h2></div><div class="modal-b"><p class="muted">Comparando el contenido de los archivos del mismo tamaño…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
+  openModal(`<div class="modal-h"><h2>Archivos duplicados exactos</h2></div><div class="modal-b"><p class="muted" id="dupWait">Comparando el contenido de los archivos del mismo tamaño…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
   let groups;
   try { groups = await TAURI.core.invoke("find_exact_duplicates"); } catch (e) { toast("No se pudo revisar: " + e); closeModal(); return; }
-  if ($("#modal")?.querySelector("h2")?.textContent !== "Archivos duplicados exactos") return;
+  if (!waiting("#dupWait")) return; // se cerró o se abrió otra ventana
   const extra = groups.reduce((a, g) => a + g.length - 1, 0);
   openModal(`<div class="modal-h"><h2>Archivos duplicados exactos</h2></div><div class="modal-b">
     ${groups.length ? `<p>Encontramos <b>${plural(extra, "copia idéntica", "copias idénticas")}</b> byte a byte a otro archivo. El juego carga las dos y no gana nada: sacar las de más libera espacio.</p>
@@ -107,11 +114,12 @@ export async function openDuplicates() {
 /** Pack de EA en el nombre interno (EP01, GP06, SP12…): el recolor necesita ese pack. */
 const packOf = n => (/(?:EP|GP|SP|FP)\d{2}(?!\d)/.exec(n || "") || [])[0] || "";
 export async function openNoMesh() {
+  if (store.L?.pending) { toast("Todavía se están leyendo tus mods. Probá cuando termine."); return; }
   const T = "Prendas que no se ven";
-  openModal(`<div class="modal-h"><h2>${T}</h2></div><div class="modal-b"><p class="muted">Revisando qué malla usa cada prenda y si está en tu carpeta Mods o en el juego. Puede tardar un par de minutos…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
+  openModal(`<div class="modal-h"><h2>${T}</h2></div><div class="modal-b"><p class="muted" id="nmWait">Revisando qué malla usa cada prenda y si está en tu carpeta Mods o en el juego. Puede tardar un par de minutos…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
   let r;
   try { r = await TAURI.core.invoke("missing_meshes"); } catch (e) { toast("No se pudo revisar: " + e); closeModal(); return; }
-  if ($("#modal")?.querySelector("h2")?.textContent !== T) return;
+  if (!waiting("#nmWait")) return;
   const byKey = new Map(); D.items.forEach(i => byKey.set(i.p + "|" + i.tgi, i));
   const files = new Map();
   r.forEach(x => {
@@ -195,9 +203,10 @@ export async function openBisect() {
     const st = await TAURI.core.invoke("bisect_status");
     if (st) { ffStep(st); return; }
   } catch (e) { toast(String(e)); return; }
-  openModal(`<div class="modal-h"><h2>Buscar el mod que causa un problema</h2></div><div class="modal-b"><p class="muted">Contando tus mods…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
+  openModal(`<div class="modal-h"><h2>Buscar el mod que causa un problema</h2></div><div class="modal-b"><p class="muted" id="ffWait">Contando tus mods…</p></div><div class="modal-f"><button class="btn" data-close>Cancelar</button></div>`);
   let files = 0, units = 0;
   try { [files, units] = await TAURI.core.invoke("bisect_preview"); } catch (e) { toast(String(e)); closeModal(); return; }
+  if (!waiting("#ffWait")) return;
   const steps = Math.ceil(Math.log2(Math.max(units, 2))) + 1;
   openModal(`<div class="modal-h"><h2>Buscar el mod que causa un problema</h2></div><div class="modal-b">
     <p>Vamos a desactivar la mitad de tus mods, vos abrís el juego y nos contás si el problema sigue. Repetimos con la mitad sospechosa hasta encontrarlo.</p>

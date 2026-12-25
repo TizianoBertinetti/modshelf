@@ -134,7 +134,8 @@ pub fn default_mods() -> Option<PathBuf> {
     let chosen = load_settings().mods_dir;
     let p = match std::env::var_os("MODSHELF_MODS") {
         Some(dir) => PathBuf::from(dir),
-        None if !chosen.is_empty() && Path::new(&chosen).is_dir() => PathBuf::from(chosen),
+        // Si no está (disco desconectado), no se pasa a otra: se podría ordenar la carpeta equivocada
+        None if !chosen.is_empty() => PathBuf::from(chosen),
         None => dirs::document_dir()?
             .join("Electronic Arts")
             .join("The Sims 4")
@@ -171,12 +172,26 @@ fn plain_path(s: &str) -> String {
         .unwrap_or_else(|| s.strip_prefix(r"\\?\").unwrap_or(s).to_string())
 }
 
-/// Identifica la carpeta Mods en los nombres de archivo de la caché.
+/// Identifica la carpeta Mods en los nombres de los perfiles y las cachés. Es FNV-1a, escrito acá:
+/// el hash de la biblioteca de Rust puede cambiar entre versiones y se perderían los perfiles.
 pub fn folder_tag(mods: &Path) -> String {
+    let h = mods.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{h:016x}")
+}
+
+/// Hasta la 0.1 los nombres salían del hash de Rust: se pasan una vez al nuevo.
+pub fn rename_old_tags(dir: &Path, mods: &Path) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     mods.hash(&mut h);
-    format!("{:016x}", h.finish())
+    let (old, new) = (format!("{:016x}", h.finish()), folder_tag(mods));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let target = dir.join(name.replace(&old, &new));
+        if name.contains(&old) && !target.exists() {
+            let _ = std::fs::rename(e.path(), target);
+        }
+    }
 }
 
 /// Carpeta de datos de Modshelf (ajustes, perfiles y cachés): `%LOCALAPPDATA%\ar.modshelf.desktop\datos`.
@@ -351,7 +366,10 @@ pub fn start_thumb_sync(app: &tauri::AppHandle) {
         let state = app.state::<AppState>();
         let Ok(mut guard) = lock(&state.thumbs) else { return };
         if guard.is_none() {
-            *guard = thumbs::ThumbStore::open(&dir, &folder_tag(&lib.root)).ok();
+            match thumbs::ThumbStore::open(&dir, &folder_tag(&lib.root)) {
+                Ok(store) => *guard = Some(store),
+                Err(e) => crate::log::error(&format!("No se pudo abrir la copia de miniaturas: {e}")),
+            }
         }
         let mut copied = 0;
         if let Some(store) = guard.as_mut() {
@@ -360,7 +378,10 @@ pub fn start_thumb_sync(app: &tauri::AppHandle) {
             };
             copied = store
                 .sync(&lib, &progress, &|| stop.load(Ordering::Relaxed))
-                .unwrap_or(0);
+                .unwrap_or_else(|e| {
+                    crate::log::error(&format!("No se pudieron copiar las miniaturas: {e}"));
+                    0
+                });
         }
         drop(guard);
         if let Ok(mut job) = lock(&state.thumb_job) {
@@ -564,6 +585,47 @@ fn run_details(app: tauri::AppHandle, root: PathBuf, job: Arc<DetailsJob>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn los_perfiles_sobreviven_al_cambio_de_nombre() {
+        use std::hash::{Hash, Hasher};
+        let mods = std::path::Path::new(r"C:\\Juegos\\Mods");
+        assert_eq!(super::folder_tag(std::path::Path::new("a")), "af63dc4c8601ec8c", "FNV-1a de 64 bits");
+        let dir = std::env::temp_dir().join(format!("modshelf-nombres-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        mods.hash(&mut h);
+        std::fs::write(dir.join(format!("perfiles-{:016x}.json", h.finish())), "míos").unwrap();
+        super::rename_old_tags(&dir, mods);
+        let new = dir.join(format!("perfiles-{}.json", super::folder_tag(mods)));
+        assert_eq!(std::fs::read_to_string(new).unwrap(), "míos");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn solo_se_escribe_dentro_de_mods() {
+        let base = std::env::temp_dir().join(format!("modshelf-rutas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (mods, outside) = (base.join("Los Sims 4").join("Mods"), base.join("afuera"));
+        std::fs::create_dir_all(mods.join("Pelo")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = |rel: &str| super::validate_target_in_mods(&mods, rel);
+        assert_eq!(target("Pelo\\nuevo.package").unwrap(), mods.join("Pelo\\nuevo.package"));
+        assert!(target("Sin crear\\a.package").is_ok());
+        for bad in ["..\\a.package", "Pelo\\..\\..\\a.package", "C:\\a.package", "\\a.package"] {
+            assert!(target(bad).is_err(), "{bad}");
+        }
+        let link = mods.join("Enlace");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&outside).output().unwrap();
+        assert!(made.status.success());
+        assert!(target("Enlace\\a.package").is_err(), "una junction lleva afuera de Mods");
+
+        let folder = |p: &std::path::Path| super::validate_mods_dir(&p.to_string_lossy());
+        assert!(folder(&mods).is_ok());
+        assert!(folder(&outside).is_err() && folder(&link).is_err() && folder(&base.join("no existe")).is_err());
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn move_old_data_keeps_the_program() {
         let base = std::env::temp_dir().join(format!("modshelf-mover-{}", std::process::id()));

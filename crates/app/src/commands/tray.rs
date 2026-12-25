@@ -56,7 +56,7 @@ pub async fn load_tray(state: State<'_, AppState>) -> AppResult<TrayDto> {
         let entries = entries
             .into_iter()
             .map(|e| {
-                let used = tray::items_used(&tray::tray_refs(&dir, &e), &instances);
+                let used = tray::items_used(&tray::tray_refs(&dir, &e, &instances), &instances);
                 TrayEntryDto {
                     id: format!("{:016x}", e.id),
                     kind: match e.kind {

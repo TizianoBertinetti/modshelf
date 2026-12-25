@@ -486,13 +486,14 @@ mod bodies {
                 .iter()
                 .map(|slot| match crate::game::base_part(set, slot) {
                     Ok(m) => format!("{slot} {} vértices", m.iter().map(|x| x.positions.len()).sum::<usize>()),
-                    Err(e) => format!("{slot} ERROR {e}"),
+                    Err(e) => panic!("{set} {slot}: {e}"),
                 })
                 .collect();
             eprintln!("{set}: {}", parts.join(", "));
         }
         for r in ["au", "cu", "pu", "iu"] {
-            eprintln!("esqueleto {r}: {:?}", super::rig(r).map(|x| x.bones.len()));
+            let bones = super::rig(r).unwrap_or_else(|| panic!("falta el esqueleto {r}")).bones.len();
+            eprintln!("esqueleto {r}: {bones}");
         }
     }
 }

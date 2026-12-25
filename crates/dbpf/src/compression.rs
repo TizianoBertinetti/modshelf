@@ -66,7 +66,7 @@ pub fn decompress(data: &[u8], compression: Compression, expected_len: u64) -> R
             let as_refpack = looks_like_refpack(data)
                 || (!looks_like_zlib(data) && compression != Compression::Zlib);
             if as_refpack {
-                refpack_decompress(data)?
+                refpack_decompress(data, expected_len)?
             } else {
                 zlib_decompress(data, expected_len)?
             }
@@ -126,7 +126,7 @@ fn bad(msg: &str) -> Error {
 /// Cabecera: `[flags][0xFB][tamaño descomprimido, big-endian, 3 o 4 bytes]`.
 /// Si `flags & 0x80` los tamaños ocupan 4 bytes; si `flags & 0x01`, antes del tamaño
 /// descomprimido viene el comprimido (que se ignora).
-fn refpack_decompress(src: &[u8]) -> Result<Vec<u8>> {
+fn refpack_decompress(src: &[u8], expected_len: u64) -> Result<Vec<u8>> {
     if src.len() < 5 || src[1] != 0xFB {
         return Err(bad("cabecera inválida"));
     }
@@ -139,6 +139,10 @@ fn refpack_decompress(src: &[u8]) -> Result<Vec<u8>> {
     let size_bytes = src.get(pos..pos + size_len).ok_or_else(|| bad("cabecera cortada"))?;
     let out_len = size_bytes.iter().fold(0usize, |acc, &b| (acc << 8) | b as usize);
     pos += size_len;
+    // Antes de descomprimir: la cabecera puede pedir hasta 4 GB
+    if out_len as u64 != expected_len {
+        return Err(Error::SizeMismatch { expected: expected_len, actual: out_len as u64 });
+    }
 
     let mut out: Vec<u8> = Vec::with_capacity(capacity_for(out_len, src));
     loop {
@@ -263,6 +267,16 @@ mod tests {
         assert!(matches!(
             decompress(&packed, Compression::Zlib, 100),
             Err(Error::SizeMismatch { expected: 100, actual: 101 })
+        ));
+    }
+
+    #[test]
+    fn refpack_stops_before_inflating_more_than_declared() {
+        // Dice 16 MB en su cabecera y 7 en el índice del archivo.
+        let src = [0x10, 0xFB, 0xFF, 0xFF, 0xFF, 0xE0, b'a', b'b', b'c', b'd', 0x00, 0x03, 0xFC];
+        assert!(matches!(
+            decompress(&src, Compression::Internal, 7),
+            Err(Error::SizeMismatch { expected: 7, actual: 0xFF_FFFF })
         ));
     }
 

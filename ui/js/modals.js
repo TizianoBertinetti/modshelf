@@ -241,7 +241,7 @@ function palItems(q) {
       let n = 0;
       for (const it of D.items.values()) {
         if (n >= 8) break;
-        if (D.merges.get(it.merge)?.items.includes(it.id) && (it.name.toLowerCase().includes(q) || it.short.toLowerCase().includes(q))) {
+        if (it.name.toLowerCase().includes(q) || it.short.toLowerCase().includes(q)) {
           out.push({ g: "Ítems", t: it.short, s: `${it.creator}, en ${D.merges.get(it.merge).name}`, fn: () => hooks.openMerge?.(it.merge, it.id) });
           n++;
         }

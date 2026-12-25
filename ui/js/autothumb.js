@@ -142,19 +142,35 @@ async function crop(blob) {
   bmp.close();
   return new Promise(ok => o.toBlob(ok, "image/png"));
 }
+/** El mismo ítem en la biblioteca de ahora: su número de archivo cambia al volver a leer Mods. */
+function current(it, L) {
+  if (L === store.L) return it;
+  const rel = L.packages[it.p]?.rel;
+  for (const x of D.items.values()) if (x.tgi === it.tgi && store.L.packages[x.p].rel === rel) return x;
+  return null;
+}
+/** Solo se recuerda «no tiene miniatura» si se pudo leer: una falla pasajera se vuelve a probar. */
+async function renderAndSave(it, k, sw) {
+  const L = store.L;
+  try {
+    const b = it && await render(it, sw);
+    if (it && L === store.L) await dbPut(k, b || "none");
+    return b || null;
+  } catch { return null; }
+}
 async function pump() {
   if (busy) return;
   busy = true;
   while (queue.length) {
-    const { it, k, sw } = queue.shift();
+    const { it: asked, k, sw, L } = queue.shift();
+    const it = current(asked, L);
     let url = null;
     try {
       const saved = await dbGet(k);
       if (saved === "none") url = null;
       else if (saved instanceof Blob) url = URL.createObjectURL(saved);
       else {
-        const b = await render(it, sw).catch(() => null);
-        await dbPut(k, b || "none");
+        const b = await renderAndSave(it, k, sw);
         if (b) url = URL.createObjectURL(b);
       }
     } catch { url = null; }
@@ -179,7 +195,7 @@ function want(el) {
   if (mem.has(k)) { apply(el, mem.get(k)); return; }
   if (waiting.has(k)) { waiting.get(k).push(el); return; }
   waiting.set(k, [el]);
-  queue.push({ it, k });
+  queue.push({ it, k, L: store.L });
   pump();
 }
 /** Miniatura de un color de la prenda (para el detalle): la URL, o null si no se pudo. */
@@ -200,7 +216,7 @@ export async function swatchThumb(it, idx) {
   return new Promise(ok => {
     if (waiting.has(k)) { waiting.get(k).push(ok); return; }
     waiting.set(k, [ok]);
-    queue.unshift({ it, k, sw });
+    queue.unshift({ it, k, sw, L: store.L });
     pump();
   });
 }
@@ -214,8 +230,12 @@ async function preTick() {
     const it = pre.list[pre.i++], k = keyOf(it);
     if (!k || mem.has(k)) continue;
     if ((await dbGet(k)) !== undefined) continue;
-    const b = await render(it).catch(() => null);
-    await dbPut(k, b || "none");
+    // El visor es uno solo: si se pide otra miniatura mientras tanto, espera su turno
+    if (queue.length || busy) { pre.i--; return; }
+    busy = true;
+    try {
+      await renderAndSave(it, k);
+    } finally { busy = false; pump(); }
     return;
   }
 }

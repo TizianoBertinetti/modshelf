@@ -574,7 +574,8 @@ fn plan_drop(path: &Path, keys: &HashSet<ResourceKey>) -> EditResult<(HashSet<Re
     let (mut gone, mut kept) = (HashSet::new(), HashSet::new());
     let mut items = 0;
     for (item, res) in index.items.iter().zip(&lists) {
-        if item.swatches.iter().any(|s| keys.contains(&s.casp)) {
+        // Si solo algunos colores están repetidos, el ítem se queda con los que no están en ningún otro lado
+        if !item.swatches.is_empty() && item.swatches.iter().all(|s| keys.contains(&s.casp)) {
             items += 1;
             gone.extend(res.iter().copied());
         } else {
@@ -815,6 +816,17 @@ mod tests {
 
     /// CASP mínimo v0x1B con nombre y lista de recursos.
     fn casp(name: &str, refs: &[ResourceKey]) -> Vec<u8> {
+        casp_with_body(name, refs, &[])
+    }
+
+    /// Un CASP v27 completo, sin colores ni mallas, con estas opciones de aparición al azar.
+    fn full_casp(name: &str, parm_flags: u8) -> Vec<u8> {
+        let mut body = [0u8; 14 + 1 + 64];
+        body[14] = parm_flags;
+        casp_with_body(name, &[], &body)
+    }
+
+    fn casp_with_body(name: &str, refs: &[ResourceKey], body: &[u8]) -> Vec<u8> {
         let mut d = Vec::new();
         d.extend_from_slice(&0x1Bu32.to_le_bytes());
         d.extend_from_slice(&0u32.to_le_bytes());
@@ -824,6 +836,7 @@ mod tests {
         for u in units {
             d.extend_from_slice(&u.to_be_bytes());
         }
+        d.extend_from_slice(body);
         let tgi = d.len();
         d.push(refs.len() as u8);
         for k in refs {
@@ -886,6 +899,57 @@ mod tests {
         assert!(e.to_string().contains("no se cambió nada"), "{e}");
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert!(!d.join("backups").exists());
+    }
+
+    #[test]
+    fn set_random_changes_only_those_bits_of_that_item() {
+        let d = dir("random_bits");
+        let file = d.join("Mods").join("Merged.package");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let (a, b, tuning) = (ResourceKey::new(CASP_TYPE, 0, 10), ResourceKey::new(CASP_TYPE, 0, 11), ResourceKey::new(0x0333_406C, 0, 99));
+        let mut w = PackageWriter::new();
+        w.add(RawResource::uncompressed(a, full_casp("Ana_yfTop", 0xFF)));
+        w.add(RawResource::uncompressed(b, full_casp("Ana_yfBottom", 0xFF)));
+        w.add(RawResource::uncompressed(tuning, b"<tuning/>".to_vec()));
+        w.write_to_path(&file).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let read = |key: ResourceKey| {
+            let mut p = Package::open(&file).unwrap();
+            let e = p.entries().iter().find(|e| e.key == key).unwrap().clone();
+            p.read(&e).unwrap()
+        };
+        let bits = dbpf::PARM_ALLOW_RANDOM | dbpf::PARM_ALLOW_LIVE_RANDOM;
+        assert!(dbpf::parse_casp(&read(a)).unwrap().fully_parsed);
+
+        let r = set_random(&file, "Merged.package", &[a], false, &d.join("bk1")).unwrap();
+        assert_eq!(r.changed, 1);
+        assert_eq!(read(a), full_casp("Ana_yfTop", !bits));
+        assert_eq!(read(b), full_casp("Ana_yfBottom", 0xFF));
+        assert_eq!(read(tuning), b"<tuning/>");
+        assert_eq!(std::fs::read(&r.backup).unwrap(), before);
+
+        set_random(&file, "Merged.package", &[a], true, &d.join("bk2")).unwrap();
+        assert_eq!(read(a), full_casp("Ana_yfTop", 0xFF));
+    }
+
+    /// Una prenda con dos colores en un merge y solo uno repetido en otro archivo: el otro color no se pierde.
+    #[test]
+    fn drop_keys_keeps_the_colours_that_are_nowhere_else() {
+        let d = dir("drop_partial");
+        let mods = d.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let file = mods.join("Merged.package");
+        let mesh = ResourceKey::new(GEOM, 0, 1);
+        let (one, two) = (ResourceKey::new(CASP_TYPE, 0, 10), ResourceKey::new(CASP_TYPE, 0, 11));
+        let mut w = PackageWriter::new();
+        w.add(RawResource::uncompressed(one, casp("Ana_yfTop_01", &[mesh])));
+        w.add(RawResource::uncompressed(two, casp("Ana_yfTop_02", &[mesh])));
+        w.add(RawResource::compressed(mesh, &[1; 64]));
+        w.write_to_path(&file).unwrap();
+        assert_eq!(index_with_resources(&file).unwrap().0.items.len(), 1, "los dos colores son la misma prenda");
+        drop_keys(&[(input(&mods, "Merged.package"), HashSet::from([one]))], &d.join("bk")).unwrap();
+        let left: Vec<u64> = Package::open(&file).unwrap().entries().iter().map(|e| e.key.instance).collect();
+        assert_eq!(left, vec![11, 1]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use tauri::{Emitter, State};
 use crate::dto::{to_dto, LibraryDto};
 use crate::error::{blocking, lock, AppResult};
 use crate::state::{
-    cache_path, default_mods, scan_workers, start_details, start_thumb_sync, AppState,
+    cache_path, default_mods, load_settings, scan_workers, start_details, start_thumb_sync, AppState,
 };
 
 /// Lee primero los archivos de la carpeta que se está mirando.
@@ -103,7 +103,11 @@ pub async fn load_library(
             *m = default_mods();
         }
         m.clone()
-            .ok_or("No se encontró la carpeta Mods de Los Sims 4 en Documentos.")?
+            .ok_or(if load_settings().mods_dir.is_empty() {
+                "No se encontró la carpeta Mods de Los Sims 4 en Documentos."
+            } else {
+                "La carpeta Mods que elegiste no está disponible. Si está en otro disco, conectalo y volvé a intentar."
+            })?
     };
     let handle = app.clone();
     let (lib, ms) = blocking(move || {

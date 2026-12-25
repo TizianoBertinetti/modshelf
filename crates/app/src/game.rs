@@ -1,9 +1,9 @@
 //! Archivos del juego instalado: de ahí salen las piezas del cuerpo base (cabeza, torso,
 //! piernas y pies desnudos) que se muestran debajo de la ropa en el visor 3D. Solo se leen.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use dbpf::{IndexEntry, Package, ResourceKey, CASP_TYPE};
 
@@ -465,7 +465,14 @@ fn thumb_index() -> Result<Arc<ThumbIndex>, String> {
 pub fn game_thumb(inst: u64) -> Option<Vec<u8>> {
     let t = thumb_index().ok()?;
     let (pkg, entry) = t.1.get(&inst)?.clone();
-    Package::open(&t.0[pkg]).ok()?.read(&entry).ok()
+    // Abiertos entre pedidos: abrir uno lee su índice entero
+    static OPEN: LazyLock<Mutex<HashMap<usize, Package>>> = LazyLock::new(Mutex::default);
+    let mut open = OPEN.lock().ok()?;
+    let package = match open.entry(pkg) {
+        Entry::Occupied(e) => e.into_mut(),
+        Entry::Vacant(e) => e.insert(Package::open(&t.0[pkg]).ok()?),
+    };
+    package.read(&entry).ok()
 }
 
 /// Firma de la instalación (cantidad, tamaño y fecha de los paquetes): si cambia, se rearma.
@@ -519,6 +526,9 @@ fn game_strings(dir: &Path, wanted: &std::collections::HashSet<u32>) -> HashMap<
 /// La ropa del juego que aparece en el CAS (las partes con miniatura), agrupada por malla.
 /// La primera vez tarda (lee cada parte); después sale de la caché en disco.
 pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, String> {
+    // De a uno: si otra llamada ya lo está armando, se espera ese resultado
+    static BUILD: Mutex<()> = Mutex::new(());
+    let _turn = BUILD.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = CATALOG.lock().map_err(|_| "Error interno")?.as_ref() {
         return Ok(c.clone());
     }

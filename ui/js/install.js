@@ -15,6 +15,8 @@ async function pickInstall(dir) {
   } catch (e) { toast("No se pudo abrir el selector: " + e); }
 }
 export async function startInstallReal(paths) {
+  // La carpeta temporal es una sola: otra preparación borraría la que está en curso
+  if (store.IN?.loading || store.IN?.busy) { toast("Esperá a que termine la instalación en curso."); return; }
   store.IN = { loading: true, count: paths.length };
   hooks.go?.("install");
   try {
@@ -47,7 +49,7 @@ export function renderInstall(focusSel) {
       <td><input type="checkbox" data-on="${r.id}" ${c.on ? "checked" : ""} aria-label="Instalar ${esc(r.name)}" style="accent-color:var(--accent)"></td>
       <td><div class="mono" style="font-size:.9rem;word-break:break-all">${esc(r.name)}</div><div class="muted" style="font-size:.85rem">${esc(r.source)}${r.inner !== r.name ? " › " + esc(r.inner) : ""} · ${fmt(r.size)}</div></td>
       <td>${r.kind === "script" ? '<span class="tag blue">Script</span>' : '<span class="tag purple">Package</span>'}${r.update ? ' <span class="tag green">Actualización</span>' : ""}${r.broken ? ' <span class="tag red">Dañado</span>' : ""}<div class="muted" style="font-size:.85rem;margin-top:3px">${r.items ? `${plural(r.items, "ítem", "ítems")}${r.category ? " · " + esc(r.category) : ""}` : r.broken ? "No se puede leer: volvé a bajarlo" : r.kind === "package" ? "Sin ítems de CC (tuning u otros)" : ""}</div></td>
-      <td><div style="display:flex;gap:6px;align-items:center"><span class="muted" style="font-size:.9rem">Mods\\</span><input class="input" list="instFolders" data-dest="${r.id}" value="${esc(c.folder)}" placeholder="(directo en Mods)" style="flex:1;min-width:200px" ${c.on ? "" : "disabled"}></div>
+      <td><div style="display:flex;gap:6px;align-items:center"><span class="muted" style="font-size:.9rem">Mods\\</span><input class="input" list="instFolders" data-dest="${r.id}" value="${esc(c.raw ?? c.folder)}" placeholder="(directo en Mods)" style="flex:1;min-width:200px" ${c.on ? "" : "disabled"}></div>
        ${r.update ? `<select class="select" data-ex="${r.id}" style="margin-top:6px;min-width:220px" ${c.on ? "" : "disabled"}><option value="replace" ${c.onExisting === "replace" ? "selected" : ""}>Reemplazar el que está</option><option value="keepBoth" ${c.onExisting === "keepBoth" ? "selected" : ""}>Dejar los dos</option><option value="skip" ${c.onExisting === "skip" ? "selected" : ""}>No instalar este</option></select>` : ""}
        <div class="${deep ? "depth-bad" : "muted"}" style="font-size:.85rem;margin-top:3px">${deep ? `Profundidad ${fdepth(c.folder)}: tiene que ser ${L.scriptMaxDepth} como máximo` : esc(c.folder === r.folder ? r.reason : "Elegido por vos")}</div></td></tr>`;
    }).join("")}</tbody></table>
@@ -55,10 +57,17 @@ export function renderInstall(focusSel) {
    ${IN.ignored.length ? `<details style="margin-top:10px"><summary class="muted" style="cursor:pointer;font-size:.94rem">${plural(IN.ignored.length, "archivo no se instala", "archivos no se instalan")} (leeme, imágenes…)</summary><div class="mono muted" style="font-size:.88rem;line-height:1.7;margin-top:6px">${IN.ignored.map(esc).join("<br>")}</div></details>` : ""}
    <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="btn primary" data-write data-real id="doInstall" ${bad.length || !on.length ? 'data-off="1"' : ""}>Instalar ${plural(on.length, "archivo", "archivos")}</button><span class="muted" style="font-size:.9rem">${fmt(total)}. Lo que se reemplace queda en Modshelf_Backups; Ctrl+Z lo deshace.</span></div></div>`;
   applyGuards(v);
-  const rer = sel => { renderInstall(sel); if (sel) { const el = $(sel); if (el) { el.focus(); if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length); } } };
+  const rer = (sel, pos) => { renderInstall(sel); const el = sel && $(sel); if (el) { el.focus(); if (pos != null) el.setSelectionRange(pos, pos); } };
   $("#cancelInst").onclick = () => { store.IN = null; TAURI.core.invoke("discard_install").catch(() => {}); renderInstall(); };
   $$("[data-on]", v).forEach(c => c.onchange = () => { ch[+c.dataset.on].on = c.checked; rer(`[data-on="${c.dataset.on}"]`); });
-  $$("[data-dest]", v).forEach(i => i.oninput = debounce(() => { ch[+i.dataset.dest].folder = i.value.trim().replace(/\//g, "\\").replace(/^Mods\\?/i, "").replace(/^\\+|\\+$/g, ""); rer(`[data-dest="${i.dataset.dest}"]`); }, 350));
+  $$("[data-dest]", v).forEach(i => {
+    const c = ch[+i.dataset.dest];
+    const save = () => { c.raw = i.value; c.folder = i.value.trim().replace(/\//g, "\\").replace(/^Mods(\\|$)/i, "").replace(/^\\+|\\+$/g, ""); };
+    const redraw = debounce(() => { if (document.activeElement === i) rer(`[data-dest="${i.dataset.dest}"]`, i.selectionStart); }, 350);
+    i.oninput = () => { save(); redraw(); };
+    // Al salir del campo se muestra la ruta ya prolija, sin redibujar: se perdería el clic en «Instalar»
+    i.onchange = () => { save(); delete c.raw; i.value = c.folder; };
+  });
   $$("[data-ex]", v).forEach(s => s.onchange = () => { ch[+s.dataset.ex].onExisting = s.value; });
   if ($("#fixDepth")) $("#fixDepth").onclick = () => {
     rows.forEach(r => { const c = ch[r.id]; if (r.kind === "script" && fdepth(c.folder) > L.scriptMaxDepth) c.folder = c.folder.split("\\").filter(Boolean).slice(0, L.scriptMaxDepth).join("\\"); });

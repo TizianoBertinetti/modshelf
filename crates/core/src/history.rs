@@ -412,7 +412,11 @@ mod tests {
 
     #[test]
     fn tampered_paths_are_refused() {
-        let f = folders("rutas");
+        let mut f = folders("rutas");
+        // A otra profundidad que Mods: así una ruta con ..\\ apunta a dos lugares distintos y solo la frena la validación
+        f.off = f.backups.parent().unwrap().join("x").join("Off");
+        write(f.off.parent().unwrap().join("otra.package"), "otra");
+        write(f.mods.join("a.package"), "de Mods");
         write(f.mods.parent().unwrap().join("fuera.package"), "afuera");
         write(f.backups.join("2026-01-01_000000").join("a.package"), "viejo");
         for action in [
@@ -421,13 +425,15 @@ mod tests {
             Action::Restore { restores: vec![], created: vec!["..\\fuera.package".into()] },
             Action::Restore { restores: vec![], created: vec!["C:\\Windows\\x.package".into()] },
             Action::Organize { moves: vec![Move { from: "..\\x.package".into(), to: "a.package".into() }] },
-            Action::Enabled { steps: vec![Toggle { rels: vec!["..\\fuera.package".into()], on: false }] },
+            Action::Enabled { steps: vec![Toggle { rels: vec!["..\\otra.package".into()], on: false }] },
         ] {
             let mut h = History::default();
             let id = h.push("x".into(), &f.mods, action.clone());
             assert!(h.undo(id, &f).is_err(), "{action:?}");
         }
         assert_eq!(read(f.mods.parent().unwrap().join("fuera.package")), "afuera");
+        assert_eq!(read(f.off.parent().unwrap().join("otra.package")), "otra");
+        assert_eq!(read(f.mods.join("a.package")), "de Mods");
         assert!(relative_backup(&f.backups, &f.mods.join("a.package")).is_none());
         assert_eq!(relative_backup(&f.backups, &f.backups.join("x").join("a.package")).as_deref(), Some("x\\a.package"));
     }

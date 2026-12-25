@@ -75,7 +75,7 @@ async function ctSearch(more) {
     const r = await TAURI.core.invoke("cf_search", { query: { text: CT.q, classId: CT.cls ? +CT.cls : null, categoryId: CT.cat ? +CT.cat : null, sort: CT.tab, index: more ? CT.index + 40 : 0 } });
     if (seq !== CT.seq) return;
     CT.mods = more ? CT.mods.concat(r.mods) : r.mods; CT.total = r.total; CT.index = r.index;
-  } catch (e) { if (seq !== CT.seq) return; CT.error = String(e); }
+  } catch (e) { if (seq !== CT.seq) return; CT.error = String(e); if (more) toast("No se pudieron cargar más: " + e); }
   CT.loading = false;
   if (S.view === "catalog") ctResults();
 }
@@ -231,16 +231,17 @@ function gcRender() {
 }
 function gcFilters() {
   const el = $("#gcFilters"); if (!el) return;
-  const keepFocus = document.activeElement?.id === "gcQ";
+  const typing = document.activeElement?.id === "gcQ" ? document.activeElement : null;
+  const typed = typing ? typing.value : GC.q, caret = typing?.selectionStart; // puede haber seguido escribiendo
   const n = Object.fromEntries(GC.groups), all = GC.groups.reduce((a, g) => a + g[1], 0);
   const chip = (v, label, c) => `<button class="chip${GC.group === v ? " on" : ""}" data-gcg="${esc(v)}" aria-pressed="${GC.group === v}">${esc(label)}${c ? ` <span class="n">${c.toLocaleString("es")}</span>` : ""}</button>`;
   el.innerHTML = `<div class="chips" role="group" aria-label="Tipo">${chip("", "Todo", all)}${GC_GROUPS.filter(g => n[g]).map(g => chip(g, g, n[g])).join("")}</div>
-    <input class="input" id="gcQ" type="search" placeholder="Buscar en la ropa del juego" value="${esc(GC.q)}" aria-label="Buscar en la ropa del juego">
+    <input class="input" id="gcQ" type="search" placeholder="Buscar en la ropa del juego" value="${esc(typed)}" aria-label="Buscar en la ropa del juego">
     <select class="select" id="gcPack" aria-label="Origen"><option value="">Juego base y packs</option>${GC.packs.map(([p, c]) => `<option value="${esc(p)}" ${GC.pack === p ? "selected" : ""}>${esc(packName(p))} (${c.toLocaleString("es")})</option>`).join("")}</select>`;
   $$("[data-gcg]", el).forEach(b => b.onclick = () => { GC.group = b.dataset.gcg; GC.pack = ""; gcLoad(false); });
   const q = $("#gcQ");
   q.oninput = debounce(() => { GC.q = q.value; gcLoad(false); }, 350);
-  if (keepFocus) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  if (typing) { q.focus(); q.setSelectionRange(caret, caret); }
   $("#gcPack").onchange = e => { GC.pack = e.target.value; gcLoad(false); };
 }
 // Las miniaturas del juego son JPEG con la transparencia aparte: se recorta con una máscara, como en la Biblioteca.

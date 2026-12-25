@@ -353,22 +353,24 @@ export function renderPills() {
 let TRIS = null, TRIS_LIB = null, trisLoading = null;
 /** Umbral de "pesada" por tipo de prenda (el mismo criterio que el visor 3D). */
 const HEAVY = { "Pelo": 40000, "Cuerpo entero": 28000, "Partes de arriba": 22000, "Partes de abajo": 22000, "Calzado": 15000 };
-const isHeavy = i => (TRIS?.get(i.id) || 0) >= (HEAVY[i.cat] || 12000);
+// Por archivo y clave: el id de cada ítem cambia al volver a leer la carpeta
+const trisKey = i => store.L.packages[i.p].rel + "|" + i.tgi;
+const isHeavy = i => (trisOf(i) || 0) >= (HEAVY[i.cat] || 12000);
 async function loadWeights() {
   if (TRIS && TRIS_LIB === store.L) return;
   if (!TAURI) return;
   if (!trisLoading) {
     toast("Calculando cuántos triángulos tiene cada prenda… La primera vez puede tardar unos minutos; después es al instante.");
+    const lib = store.L;
     trisLoading = TAURI.core.invoke("mesh_weights").then(list => {
-      const by = new Map(); D.items.forEach(i => by.set(i.p + "|" + i.tgi, i.id));
-      TRIS = new Map(); TRIS_LIB = store.L;
-      list.forEach(w => { const id = by.get(w.p + "|" + w.key); if (id) TRIS.set(id, w.tris); });
+      TRIS = new Map(); TRIS_LIB = lib;
+      list.forEach(w => { const P = lib.packages[w.p]; if (P) TRIS.set(P.rel + "|" + w.key, w.tris); });
     }).catch(e => { toast("No se pudo calcular el peso: " + e); }).finally(() => { trisLoading = null; });
   }
   await trisLoading;
 }
 /** Triángulos de un ítem, si ya se calcularon (para el detalle). */
-export const trisOf = i => TRIS?.get(i.id);
+export const trisOf = i => TRIS?.get(trisKey(i));
 
 /* ------------------------------ Lista virtualizada ------------------------------ */
 function filtered() {
@@ -376,7 +378,7 @@ function filtered() {
   const f = S.f, q = f.q.toLowerCase();
   const v = locItems().filter(i => (!f.cat || i.cat === f.cat) && (!f.creator || i.creator === f.creator) && (!f.age || i.ages.includes(f.age)) && (!f.conf || i.conflict) && (!f.weight || isHeavy(i)) && (!f.tray || !store.TR || (f.tray === "unused") === !TRUSE.has(i.id)) && (!f.seg || f.seg.values.includes(i[f.seg.by])) && (!q || i.name.toLowerCase().includes(q) || i.creator.toLowerCase().includes(q) || i.tgi.toLowerCase().includes(q)));
   const k = S.sort || "name";
-  v.sort((a, b) => k === "tris" ? (TRIS?.get(b.id) || 0) - (TRIS?.get(a.id) || 0) || a.name.localeCompare(b.name) : k === "size" ? b.size - a.size : k === "sw" ? b.sw - a.sw : k === "date" ? b.date.localeCompare(a.date) : String(a[k]).localeCompare(String(b[k])));
+  v.sort((a, b) => k === "tris" ? (trisOf(b) || 0) - (trisOf(a) || 0) || a.name.localeCompare(b.name) : k === "size" ? b.size - a.size : k === "sw" ? b.sw - a.sw : k === "date" ? b.date.localeCompare(a.date) : String(a[k]).localeCompare(String(b[k])));
   return v;
 }
 export function renderList(resetScroll) {
@@ -475,7 +477,7 @@ function wireGrid() {
   const vw = $("#vwin");
   vw.addEventListener("pointerdown", e => pdStart(e));
   vw.addEventListener("click", e => { if (PD.suppress) return; const el = e.target.closest("[data-id]"); if (el && !el.classList.contains("lhead")) selectFromEvent(el.dataset.id, e); });
-  vw.addEventListener("keydown", e => { const el = e.target.closest("[data-id]"); if (!el) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectFromEvent(el.dataset.id, e); } });
+  vw.addEventListener("keydown", e => { const el = e.target.closest("[data-id]"); if (!el) return; if (e.key === "Enter") { e.preventDefault(); selectFromEvent(el.dataset.id, e); } else if (e.key === " ") S.active = el.dataset.id; /* marcar o desmarcar lo hace el atajo general, en app.js */ });
 }
 function scrollToItem(id) {
   requestAnimationFrame(() => {
@@ -638,7 +640,9 @@ async function pullDetails() {
     lib.scanMs = ms; buildFromLibrary(lib); restoreView(view);
     if (S.loc.type === "merge" && !D.merges.has(S.loc.id)) S.loc = { type: "folder", path: "Mods" };
     S.sel.clear(); S.active = null; restoreSel(s);
-    hooks.refreshChrome?.(); hooks.renderView?.(true);
+    hooks.refreshChrome?.();
+    // En las demás vistas no cambia nada y se perdería lo que se esté escribiendo
+    if (["explorer", "home", "conflicts"].includes(S.view)) hooks.renderView?.(true);
     const sc = $("#scroll"); if (sc && s && s.scroll) { sc.scrollTop = s.scroll; drawVisible(); }
   } catch {}
   if (!store.L.pending && S.det) { S.det = null; toast("Listo: ya se leyeron los ítems de todos los archivos"); hooks.loadTray?.(); }

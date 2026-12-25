@@ -6,6 +6,11 @@ use std::path::Path;
 /// Indica si Los Sims 4 (`TS4_x64.exe`) está abierto en este momento.
 #[cfg(windows)]
 pub fn is_game_running() -> bool {
+    process_running("TS4_x64.exe")
+}
+
+#[cfg(windows)]
+fn process_running(exe: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -32,7 +37,7 @@ pub fn is_game_running() -> bool {
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        if name.eq_ignore_ascii_case("TS4_x64.exe") {
+        if name.eq_ignore_ascii_case(exe) {
             found = true;
             break;
         }
@@ -219,10 +224,13 @@ pub fn windows_build() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_game_running;
-
+    #[cfg(windows)]
     #[test]
-    fn game_running_snapshot_returns_bool_without_panicking() {
-        let _ = is_game_running();
+    fn finds_running_programs_by_name() {
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_str().unwrap();
+        assert!(super::process_running(name));
+        assert!(super::process_running(&name.to_uppercase()));
+        assert!(!super::process_running("no-existe-modshelf.exe"));
     }
 }

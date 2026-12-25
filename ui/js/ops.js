@@ -18,15 +18,18 @@ export function openRemove() {
    <p class="muted" style="font-size:.94rem;margin-top:10px">Antes de reescribirlo, el archivo original se guarda completo en <span class="mono">The Sims 4\\Modshelf_Backups</span>, fuera de Mods.</p></div>
    <div class="modal-f"><span class="muted" style="font-size:.9rem">Podés deshacerlo con Ctrl+Z.</span><div class="r"><button class="btn" data-close>Cancelar</button><button class="btn danger" data-write data-real id="rmOk">Quitar ${n}</button></div></div>`);
   $("#rmOk").onclick = async () => {
-    if (blocked()) return;
+    if (blocked() || store.RS_BUSY) return;
     const b = $("#rmOk"); b.disabled = true; b.textContent = "Quitando…";
+    store.RS_BUSY = true;
     try {
       const r = await TAURI.core.invoke("remove_items", { p: m.p, roots: its.map(i => i.tgi) });
+      store.RS_BUSY = false;
       closeModal(); S.sel.clear(); S.active = null; changed();
       const canUndo = await recorded();
       await hooks.refreshFiles?.(touched(r));
       toast(r.sizeAfter ? `Se ${r.removedItems === 1 ? "quitó 1 ítem" : `quitaron ${r.removedItems} ítems`} de ${m.name}: ${fmt(r.sizeBefore - r.sizeAfter)} menos` : `${m.name} quedó vacío y salió de Mods`, { undo: canUndo });
     } catch (e) {
+      store.RS_BUSY = false;
       if (document.contains(b)) { b.disabled = false; b.textContent = `Quitar ${n}`; }
       toast("No se pudo quitar: " + e);
     }
@@ -89,7 +92,7 @@ function renderWZ(focusSel) {
       ${c.length > shown.length ? `<p class="muted" style="font-size:.9rem">Se muestran 400 de ${c.length}. Filtrá para ver el resto.</p>` : ""}</div>`;
     nextOk = n >= (WZ.mode === "existing" ? 1 : 2);
   } else if (WZ.step === 1) {
-    const merges = allPackages().filter(x => x.merged && !x.error && !WZ.picked.has(x.p) && (x.folder === WZ.folder || x.folder.startsWith(WZ.folder + "/")));
+    const merges = allPackages().filter(x => (x.merged || x.p === WZ.existing) && !x.error && !WZ.picked.has(x.p) && (x.p === WZ.existing || x.folder === WZ.folder || x.folder.startsWith(WZ.folder + "/")));
     const over = total > CAP;
     body = `<label class="opt"><input type="radio" name="wzMode" value="new" ${WZ.mode === "new" ? "checked" : ""}><div style="flex:1"><b>Merge nuevo</b><div class="muted" style="font-size:.9rem;margin:2px 0 6px">En ${esc(WZ.folder)}</div><div style="display:flex;align-items:center;gap:6px"><input class="input" id="wzName" value="${esc(WZ.name)}" ${WZ.mode === "new" ? "" : "disabled"} aria-label="Nombre del merge nuevo" style="flex:1"><span class="muted" style="font-size:.9rem">.package</span></div></div></label>
      <label class="opt ${merges.length ? "" : "disabled"}"><input type="radio" name="wzMode" value="existing" ${WZ.mode === "existing" ? "checked" : ""} ${merges.length ? "" : "disabled"}><div style="flex:1"><b>Sumar a un merge que ya tenés</b><div class="muted" style="font-size:.9rem;margin:2px 0 6px">${merges.length ? "Se reescribe con los archivos nuevos adentro." : "No hay merges en esta carpeta."}</div>

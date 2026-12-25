@@ -320,8 +320,7 @@ La interfaz tiene 11 más (7 de historial y 4 de visita guiada). Son conteos del
 **Sin pruebas automáticas:** los comandos IPC como tales (`crates/app/src/commands/` no tiene ninguna),
 `crates/app/src/viewer.rs`, la CLI y toda la interfaz salvo el historial y la visita guiada. Tampoco hay pruebas
 de punta a punta con la ventana abierta. El CI (`.github/workflows/ci.yml`) corre las pruebas de Rust, Clippy sin
-avisos y `tests/ui/history.test.mjs` en Windows (todavía no ejecuta `tests/ui/tour.test.mjs`, que sí corre
-`scripts/empaquetar.ps1`).
+avisos y las dos pruebas de la interfaz en Windows, igual que `scripts/empaquetar.ps1`.
 
 ## 11. Compilar, empaquetar y publicar
 

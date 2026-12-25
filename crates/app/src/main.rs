@@ -95,6 +95,14 @@ fn main() {
     let pool_cas3d = pool.clone();
     let pool_tray = pool.clone();
 
+    let prepare = || {
+        let dir = app_dir()?;
+        state::rename_old_tags(&dir, &default_mods()?);
+        // Lo que se bajó del catálogo ya se instaló o se descartó
+        let _ = std::fs::remove_dir_all(dir.join("descargas"));
+        Some(())
+    };
+
     tauri::Builder::default()
         // Va primero: una segunda copia solo trae al frente la ventana abierta y se cierra, así
         // dos procesos nunca escriben a la vez en Mods, la caché o el historial.
@@ -107,6 +115,11 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Después del control de una sola copia: la segunda no tiene que tocar los datos de la primera
+        .setup(move |_| {
+            prepare();
+            Ok(())
+        })
         .manage(AppState::default())
         .register_asynchronous_uri_scheme_protocol("thumb", move |ctx, req, responder| {
             let app = ctx.app_handle().clone();
