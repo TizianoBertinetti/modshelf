@@ -25,7 +25,6 @@ export const COLORS = {
   Pink: "#EFA3C2", Green: "#3F9B5A", Mustard: "#D9A93A", Navy: "#2B3A67",
   Brown: "#7A5236", Grey: "#8C939E",
 };
-export const CNAMES = Object.keys(COLORS);
 export const AGES = ["Niño", "Adolescente", "Joven adulto", "Adulto", "Anciano"];
 export const TYPE_NAMES = {
   CASP: "partes de CAS", OBJD: "objetos", COBJ: "catálogo de objetos",
