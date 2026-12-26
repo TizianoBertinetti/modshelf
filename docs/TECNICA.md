@@ -230,7 +230,8 @@ bloqueo antes de leer disco. Una excepción es `refresh_files`: saca la bibliote
 que otro comando en ese lapso puede responder «Todavía no se escaneó Mods». La segunda fase contempla ese caso y
 espera con los resultados en la mano.
 
-**Archivos abiertos.** `AppState.open` mantiene `.package` abiertos para servir miniaturas. Hay que vaciarlo antes de
+**Archivos abiertos.** `AppState.open` mantiene `.package` abiertos para servir miniaturas, con un candado por
+archivo: leer uno no hace esperar a los demás. Hay que vaciarlo antes de
 reemplazar archivos: en Windows un archivo abierto puede impedir el movimiento, y las claves del mapa son
 posiciones que dejan de valer.
 
