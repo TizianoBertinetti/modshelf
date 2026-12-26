@@ -362,7 +362,7 @@ pub fn read_changed(root: &Path, rels: &[String]) -> Vec<Changed> {
                 let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
                 Some(Now::Package(index_package(&path, m.len(), modified)))
             } else {
-                lower.ends_with(".ts4script").then(|| Now::Script(m.len()))
+                lower.ends_with(".ts4script").then_some(Now::Script(m.len()))
             }
         });
         Changed { rel: rel.clone(), now }

@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use dbpf::{IndexEntry, Package, ResourceKey};
 use s4core::Item;
@@ -23,15 +25,18 @@ fn reply_with_origin(status: u16, mime: &str, body: Vec<u8>, origin: &str) -> Re
 }
 
 struct Opened {
+    path: PathBuf,
+    modified: Option<SystemTime>,
     pkg: Package,
     map: HashMap<ResourceKey, IndexEntry>,
 }
 
 impl Opened {
     fn open(path: &PathBuf) -> Option<Self> {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         let pkg = Package::open(path).ok()?;
         let map = pkg.entries().iter().map(|e| (e.key, e.clone())).collect();
-        Some(Opened { pkg, map })
+        Some(Opened { path: path.clone(), modified, pkg, map })
     }
     fn read(&mut self, k: &ResourceKey) -> Option<Vec<u8>> {
         let e = self.map.get(k)?.clone();
@@ -190,6 +195,40 @@ fn object_model(o: &mut Opened, objd: &ResourceKey, other: Other, state: u32) ->
     Ok(meshes)
 }
 
+/// La textura de cada malla del modelo. El visor pide las mallas y después cada textura por separado:
+/// se recuerda la del último objeto para no volver a decodificarlo entero por cada una.
+fn object_textures(o: &mut Opened, route: &ItemRoute, other: Other) -> Result<Vec<Option<ResourceKey>>, String> {
+    let shown = ShownObject::of(o, route);
+    if let Some((last, textures)) = &*LAST_OBJECT.lock().unwrap_or_else(|e| e.into_inner()) {
+        if *last == shown {
+            return Ok(textures.clone());
+        }
+    }
+    let textures: Vec<_> = object_model(o, &route.key, other, route.state)?.iter().map(|m| m.diffuse).collect();
+    remember_textures(shown, textures.clone());
+    Ok(textures)
+}
+
+#[derive(PartialEq)]
+struct ShownObject {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    key: ResourceKey,
+    state: u32,
+}
+
+impl ShownObject {
+    fn of(o: &Opened, route: &ItemRoute) -> Self {
+        ShownObject { path: o.path.clone(), modified: o.modified, key: route.key, state: route.state }
+    }
+}
+
+static LAST_OBJECT: Mutex<Option<(ShownObject, Vec<Option<ResourceKey>>)>> = Mutex::new(None);
+
+fn remember_textures(shown: ShownObject, textures: Vec<Option<ResourceKey>>) {
+    *LAST_OBJECT.lock().unwrap_or_else(|e| e.into_inner()) = Some((shown, textures));
+}
+
 fn fail_with_origin(msg: &str, origin: &str) -> Response<Vec<u8>> {
     reply_with_origin(404, "text/plain; charset=utf-8", msg.as_bytes().to_vec(), origin)
 }
@@ -343,20 +382,22 @@ fn handle_object_route(
         });
     }
     // Objetos: `obj` (mallas del modelo) y `otex<n>` (textura de la malla n), con la clave del OBJD.
-    if route.what == "obj" || route.what.starts_with("otex") {
-        let meshes = match object_model(o, &route.key, other, route.state) {
-            Ok(m) => m,
+    if route.what == "obj" {
+        return Some(match object_model(o, &route.key, other, route.state) {
+            Ok(meshes) => {
+                remember_textures(ShownObject::of(o, route), meshes.iter().map(|m| m.diffuse).collect());
+                let meshes = pose.encode(meshes.into_iter().map(|m| m.mesh).collect());
+                reply_with_origin(200, "application/octet-stream", meshes, origin)
+            }
+            Err(e) => fail_with_origin(&e, origin),
+        });
+    }
+    if let Some(n) = route.what.strip_prefix("otex") {
+        let textures = match object_textures(o, route, other) {
+            Ok(t) => t,
             Err(e) => return Some(fail_with_origin(&e, origin)),
         };
-        if route.what == "obj" {
-            return Some(reply_with_origin(
-                200,
-                "application/octet-stream",
-                pose.encode(meshes.into_iter().map(|m| m.mesh).collect()),
-                origin,
-            ));
-        }
-        let Some(k) = route.what[4..].parse::<usize>().ok().and_then(|n| meshes.get(n)).and_then(|m| m.diffuse) else {
+        let Some(k) = n.parse::<usize>().ok().and_then(|n| *textures.get(n)?) else {
             return Some(fail_with_origin("Esta malla no tiene textura.", origin));
         };
         return Some(match texture_png(o, other, k, true) {

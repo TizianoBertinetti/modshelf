@@ -6,7 +6,7 @@ use tauri::State;
 
 use crate::dto::{to_dto, LibraryDto};
 use crate::error::{blocking, lock, AppResult};
-use crate::state::{cache_path, ensure_game_closed, validate_target_in_mods, AppState};
+use crate::state::{cache_path, ensure_game_closed, validate_targets_in_mods, AppState};
 
 /// Propone el orden y lo guarda para aplicarlo tal cual (la interfaz no manda rutas).
 #[tauri::command]
@@ -41,12 +41,9 @@ pub async fn apply_organize(state: State<'_, AppState>) -> AppResult<OrganizeDon
         return Err("No hay nada para mover.".into());
     }
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
-    for m in &moves {
-        validate_target_in_mods(&mods, &m.from)?;
-        validate_target_in_mods(&mods, &m.to)?;
-    }
     let (m2, mods2) = (moves.clone(), mods.clone());
     blocking(move || {
+        validate_targets_in_mods(&mods2, m2.iter().flat_map(|m| [m.from.as_str(), m.to.as_str()]))?;
         organize::apply(&mods2, &m2)?;
         Ok(())
     })

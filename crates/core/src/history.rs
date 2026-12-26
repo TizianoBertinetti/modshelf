@@ -112,10 +112,15 @@ pub(crate) fn target(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
         return Err(bad());
     }
     let mut cur = root.to_path_buf();
+    let mut real_root = None;
     for seg in rel.split(['\\', '/']) {
         cur.push(seg);
         if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-            if meta.file_type().is_symlink() || !cur.canonicalize()?.starts_with(root.canonicalize()?) {
+            let real_root = match &real_root {
+                Some(r) => r,
+                None => real_root.insert(root.canonicalize()?),
+            };
+            if meta.file_type().is_symlink() || !cur.canonicalize()?.starts_with(real_root) {
                 return Err(bad());
             }
         }

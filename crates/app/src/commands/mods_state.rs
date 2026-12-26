@@ -13,7 +13,7 @@ use super::{base_name, plural};
 use crate::dto::{to_dto, LibraryDto};
 use crate::error::{blocking, lock, AppError, AppResult};
 use crate::state::{
-    app_dir, backup_root, cache_path, ensure_game_closed, folder_tag, read_json, sims_dir, validate_target_in_mods, AppState,
+    app_dir, backup_root, cache_path, ensure_game_closed, folder_tag, read_json, sims_dir, validate_targets_in_mods, AppState,
 };
 
 fn off_root(state: &AppState) -> AppResult<PathBuf> {
@@ -31,9 +31,8 @@ fn check_rels(root: &std::path::Path, rels: &[String]) -> AppResult<()> {
         if !(l.ends_with(".package") || l.ends_with(".ts4script")) {
             return Err("Ruta no permitida".into());
         }
-        validate_target_in_mods(root, r)?;
     }
-    Ok(())
+    validate_targets_in_mods(root, rels.iter().map(String::as_str))
 }
 
 /// Vuelve a leer esos archivos en la biblioteca (los que ya no están se sacan).
@@ -173,12 +172,11 @@ pub fn list_profiles(state: State<'_, AppState>) -> AppResult<Profiles> {
 
 /// Guarda qué mods están desactivados ahora como un perfil (lo crea o lo reemplaza).
 #[tauri::command]
-pub fn save_profile(state: State<'_, AppState>, name: String) -> AppResult<Profiles> {
+pub async fn save_profile(state: State<'_, AppState>, name: String) -> AppResult<Profiles> {
     let name = clean_profile_name(&name)?;
-    let disabled: Vec<String> = s4core::disable::list_disabled(&off_root(&state)?)
-        .into_iter()
-        .map(|(r, _)| r)
-        .collect();
+    let off = off_root(&state)?;
+    let disabled: Vec<String> =
+        blocking(move || Ok(s4core::disable::list_disabled(&off).into_iter().map(|(r, _)| r).collect())).await?;
     let mut ps = load_profiles(&state)?;
     match ps.list.iter_mut().find(|p| p.name == name) {
         Some(p) => p.disabled = disabled,
@@ -227,32 +225,31 @@ pub async fn apply_profile(state: State<'_, AppState>, name: String) -> AppResul
         .collect();
     let mods = lock(&state.mods)?.clone().ok_or("Sin carpeta Mods")?;
     let off = off_root(&state)?;
-    std::fs::create_dir_all(&off)?;
-    let now: BTreeSet<String> = s4core::disable::list_disabled(&off).into_iter().map(|(r, _)| r).collect();
-    let enable: Vec<String> = now.difference(&want).cloned().collect();
-    let candidates: Vec<String> = want.difference(&now).cloned().collect();
-    let disable: Vec<String> = candidates.iter().filter(|r| mods.join(r).is_file()).cloned().collect();
-    let missing = candidates.len() - disable.len();
-    for r in enable.iter().chain(&disable) {
-        if !s4core::is_safe_rel_path(r) {
+    let (enable, disable, missing) = blocking(move || {
+        std::fs::create_dir_all(&off)?;
+        let now: BTreeSet<String> = s4core::disable::list_disabled(&off).into_iter().map(|(r, _)| r).collect();
+        let enable: Vec<String> = now.difference(&want).cloned().collect();
+        // Antes de mirar el disco: el perfil es un archivo que alguien pudo haber tocado
+        let candidates: Vec<String> = want.difference(&now).cloned().collect();
+        if !candidates.iter().all(|r| s4core::is_safe_rel_path(r)) {
             return Err("Ruta no permitida".into());
         }
-        validate_target_in_mods(&mods, r)?;
-        validate_target_in_mods(&off, r)?;
-    }
-    let (m2, o2, e2, d2) = (mods.clone(), off.clone(), enable.clone(), disable.clone());
-    blocking(move || {
-        if !e2.is_empty() {
-            s4core::disable::enable(&m2, &o2, &e2)?;
+        let disable: Vec<String> = candidates.iter().filter(|r| mods.join(r).is_file()).cloned().collect();
+        for root in [&mods, &off] {
+            validate_targets_in_mods(root, enable.iter().chain(&disable).map(String::as_str))?;
         }
-        if !d2.is_empty() {
-            if let Err(e) = s4core::disable::disable(&m2, &o2, &d2) {
+        if !enable.is_empty() {
+            s4core::disable::enable(&mods, &off, &enable)?;
+        }
+        if !disable.is_empty() {
+            if let Err(e) = s4core::disable::disable(&mods, &off, &disable) {
                 // Deja todo como estaba.
-                let _ = s4core::disable::disable(&m2, &o2, &e2);
+                let _ = s4core::disable::disable(&mods, &off, &enable);
                 return Err(e.into());
             }
         }
-        Ok(())
+        let missing = candidates.len() - disable.len();
+        Ok((enable, disable, missing))
     })
     .await?;
     // Deshacer: primero se reactiva lo que el perfil desactivó y después lo contrario.
@@ -394,9 +391,7 @@ async fn switch_off(state: &AppState, from: Vec<String>, to: Vec<String>) -> App
     let on_again = s4core::disable::movable(&off, &mods, a.difference(&b).cloned().collect());
     let off_now = s4core::disable::movable(&mods, &off, b.difference(&a).cloned().collect());
     std::fs::create_dir_all(&off)?;
-    for r in on_again.iter().chain(&off_now) {
-        validate_target_in_mods(&mods, r)?;
-    }
+    validate_targets_in_mods(&mods, on_again.iter().chain(&off_now).map(String::as_str))?;
     let (m2, o2, e2, d2) = (mods.clone(), off.clone(), on_again.clone(), off_now.clone());
     blocking(move || {
         if !e2.is_empty() {

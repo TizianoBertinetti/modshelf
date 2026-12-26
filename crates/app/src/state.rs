@@ -330,23 +330,38 @@ pub fn parse_key(s: &str) -> Option<ResourceKey> {
 
 /// Verifica que un destino nuevo (o su ancestro existente más cercano) permanezca dentro de `mods`.
 pub fn validate_target_in_mods(mods: &Path, rel: &str) -> AppResult<PathBuf> {
+    validate_targets_in_mods(mods, [rel])?;
+    Ok(mods.join(rel))
+}
+
+/// Lo mismo para muchos de una vez: cada carpeta se mira una sola vez.
+pub fn validate_targets_in_mods<'a>(mods: &Path, rels: impl IntoIterator<Item = &'a str>) -> AppResult<()> {
+    let mods_canon = mods.canonicalize()?;
+    let mut checked = std::collections::HashSet::new();
+    rels.into_iter().try_for_each(|rel| check_target(mods, &mods_canon, rel, &mut checked))
+}
+
+fn check_target(mods: &Path, mods_canon: &Path, rel: &str, checked: &mut std::collections::HashSet<PathBuf>) -> AppResult<()> {
     if !s4core::is_safe_rel_path(rel) {
         return Err("Ruta no permitida".into());
     }
-    let mods_canon = mods.canonicalize()?;
     let mut cur = mods.to_path_buf();
     for seg in rel.split(['\\', '/']) {
         cur.push(seg);
+        if checked.contains(&cur) {
+            continue;
+        }
         if let Ok(meta) = std::fs::symlink_metadata(&cur) {
             if meta.file_type().is_symlink() {
                 return Err("Ruta no permitida".into());
             }
-            if !cur.canonicalize()?.starts_with(&mods_canon) {
+            if !cur.canonicalize()?.starts_with(mods_canon) {
                 return Err("Ruta fuera de Mods".into());
             }
+            checked.insert(cur.clone());
         }
     }
-    Ok(mods.join(rel))
+    Ok(())
 }
 
 /// Nombre de archivo seguro para Windows, terminado en `.package`.
@@ -701,6 +716,9 @@ mod tests {
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&outside).output().unwrap();
         assert!(made.status.success());
         assert!(target("Enlace\\a.package").is_err(), "una junction lleva afuera de Mods");
+        let many = |rels: &[&str]| super::validate_targets_in_mods(&mods, rels.iter().copied());
+        assert!(many(&["Pelo\\a.package", "Pelo\\b.package"]).is_ok());
+        assert!(many(&["Pelo\\a.package", "Enlace\\a.package"]).is_err() && many(&["Pelo\\a.package", "..\\b.package"]).is_err());
 
         let folder = |p: &std::path::Path| super::validate_mods_dir(&p.to_string_lossy());
         assert!(folder(&mods).is_ok());

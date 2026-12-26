@@ -121,18 +121,36 @@ fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
 }
 
 const BLOCK: u64 = 4 << 20;
+/// Lo que se lee primero de cada archivo: el encabezado y parte del contenido.
+const START: u64 = 64 << 10;
 
 /// Grupos de `.package` con el mismo contenido. En cada grupo el primero es el que se queda
 /// (el de ruta más corta; a igual largo, el primero en orden), el resto son copias de más.
 pub fn exact_duplicates(lib: &Library) -> Vec<Vec<String>> {
+    let start = |rel: &str| -> std::io::Result<Vec<u8>> {
+        let mut first = Vec::new();
+        std::fs::File::open(rel_in(&lib.root, rel))?.take(START).read_to_end(&mut first)?;
+        Ok(first)
+    };
     let mut by_size: HashMap<u64, Vec<&str>> = HashMap::new();
     for p in &lib.packages {
         if p.index.size > 0 {
             by_size.entry(p.index.size).or_default().push(&p.rel);
         }
     }
+    // Mismo tamaño y distinto contenido se separa con un pedacito de cada uno; el que no se puede leer no es copia de nadie
+    let mut alike = Vec::new();
+    for rels in by_size.into_values().filter(|v| v.len() > 1) {
+        let mut by_start: HashMap<Vec<u8>, Vec<&str>> = HashMap::new();
+        for r in rels {
+            if let Ok(first) = start(r) {
+                by_start.entry(first).or_default().push(r);
+            }
+        }
+        alike.extend(by_start.into_values().filter(|v| v.len() > 1));
+    }
     let mut groups = Vec::new();
-    for (_, rels) in by_size.into_iter().filter(|(_, v)| v.len() > 1) {
+    for rels in alike {
         let mut same: Vec<Vec<String>> = Vec::new();
         for r in rels {
             let path = rel_in(&lib.root, r);
@@ -206,6 +224,15 @@ mod tests {
         let pkg = |rel: &str| PackageFile { rel: rel.into(), index: PackageIndex { size: 5, ..Default::default() } };
         let lib = Library { root: base.clone(), packages: vec![pkg("a.package"), pkg("b.package"), pkg("Copia\\a.package")], ..Default::default() };
         assert_eq!(exact_duplicates(&lib), vec![vec!["a.package".to_string(), "Copia\\a.package".to_string()]]);
+
+        // Grandes, con el mismo principio: la diferencia está al final
+        let mut big = vec![7u8; START as usize + 500];
+        for (name, last) in [("x1.package", 1), ("x2.package", 2), ("x3.package", 1), ("x4.package", 2)] {
+            *big.last_mut().unwrap() = last;
+            std::fs::write(base.join(name), &big).unwrap();
+        }
+        let lib = Library { root: base.clone(), packages: ["x1", "x2", "x3", "x4", "borrado"].map(|n| pkg(&format!("{n}.package"))).to_vec(), ..Default::default() };
+        assert_eq!(exact_duplicates(&lib), [["x1.package", "x3.package"], ["x2.package", "x4.package"]].map(|g| g.map(String::from).to_vec()));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
