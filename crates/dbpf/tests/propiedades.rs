@@ -147,3 +147,30 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn el_ultimo_byte_cuenta_y_uno_de_mas_no() {
+    let key = ResourceKey::new(0x034A_EECB, 0, 1);
+    let whole = package_bytes(&[(key, b"un recurso".to_vec(), false)]);
+    let (_dir, package) = open_bytes(&whole);
+    let mut package = package.unwrap();
+    assert_eq!(package.file_len(), whole.len() as u64);
+    let entry = package.entries()[0].clone();
+    assert_eq!(package.read(&entry).unwrap(), b"un recurso");
+
+    // El índice termina justo donde termina el archivo: con un byte menos ya no entra
+    let (_dir, cut) = open_bytes(&whole[..whole.len() - 1]);
+    assert!(matches!(cut, Err(Error::BadIndex(_))));
+
+    // Un recurso puede llegar hasta el último byte, pero no pasarse
+    let mut last = entry.clone();
+    last.offset = whole.len() as u64 - last.disk_size as u64;
+    assert_eq!(package.read_raw(&last).unwrap().len(), last.disk_size as usize);
+    last.offset += 1;
+    assert!(matches!(package.read_raw(&last), Err(Error::OutOfBounds { .. })));
+
+    // Una cantidad inventada se rechaza antes de reservar memoria
+    let mut lying = whole.clone();
+    lying[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(open_bytes(&lying).1, Err(Error::BadIndex(_))));
+}

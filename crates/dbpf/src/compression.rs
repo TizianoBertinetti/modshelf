@@ -315,12 +315,15 @@ mod tests {
         // 131 KB que no se repiten, en tramos de 112 (lo máximo por orden), para poder copiar de lejos
         let mut seed = 7u32;
         for _ in 0..1171 {
-            src.push(0xFB);
-            for _ in 0..112 {
+            let noise: Vec<u8> = std::iter::repeat_with(|| {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                src.push((seed >> 24) as u8);
-                plain.push((seed >> 24) as u8);
-            }
+                (seed >> 24) as u8
+            })
+            .take(112)
+            .collect();
+            src.extend([0xFB]);
+            src.extend(&noise);
+            plain.extend(&noise);
         }
         let mut kinds = [0; 4];
         let literals = [0xA1, 0xB2, 0xC3];
