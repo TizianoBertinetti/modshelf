@@ -1,13 +1,13 @@
 //! `s4mod`: inspección de archivos `.package` desde la terminal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use dbpf::{
-    age_gender_labels, body_type_name, parse_casp, type_by_tag, type_info, Compression, Package,
+    age_gender_labels, body_type_name, parse_casp, type_by_tag, type_info, CasPart, Compression, Package, ResourceKey,
     CASP_TYPE, CAS_THUMB_TYPE,
 };
 
@@ -326,6 +326,7 @@ struct ItemStats {
     versions: BTreeMap<u32, (usize, usize)>,
     /// (versión, bytes sin leer) → cantidad.
     gaps: BTreeMap<(u32, isize), usize>,
+    first_errors: Vec<String>,
 }
 
 fn items(paths: &[PathBuf], show: usize) -> dbpf::Result<ExitCode> {
@@ -335,101 +336,106 @@ fn items(paths: &[PathBuf], show: usize) -> dbpf::Result<ExitCode> {
     }
     let start = Instant::now();
     let mut st = ItemStats::default();
-    let mut first_errors = Vec::new();
-
     for file in &files {
-        let mut pkg = match Package::open(file) {
-            Ok(p) => p,
-            Err(e) => {
-                println!("FALLA  {}: {e}", file.display());
-                continue;
-            }
-        };
-        let keys: std::collections::HashSet<_> = pkg.entries().iter().map(|e| e.key).collect();
-        let thumbs: std::collections::HashSet<u64> = pkg
-            .entries()
-            .iter()
-            .filter(|e| e.key.type_id == CAS_THUMB_TYPE)
-            .map(|e| e.key.instance)
-            .collect();
-        let casps: Vec<_> = pkg.entries().iter().filter(|e| e.key.type_id == CASP_TYPE).cloned().collect();
+        match Package::open(file) {
+            Ok(pkg) => st.read_package(file, pkg, show),
+            Err(e) => println!("FALLA  {}: {e}", file.display()),
+        }
+    }
+    println!("\n{} archivos, {} CASP en {:.1}s", files.len(), st.casps, start.elapsed().as_secs_f64());
+    st.print();
+    Ok(ExitCode::SUCCESS)
+}
+
+impl ItemStats {
+    /// Lee las piezas de CAS de un archivo; las primeras `show` se detallan en pantalla.
+    fn read_package(&mut self, file: &Path, mut pkg: Package, show: usize) {
+        let keys: HashSet<ResourceKey> = pkg.entries().iter().map(|e| e.key).collect();
+        let of_type = |t: u32| pkg.entries().iter().filter(move |e| e.key.type_id == t);
+        let thumbs: HashSet<u64> = of_type(CAS_THUMB_TYPE).map(|e| e.key.instance).collect();
+        let casps: Vec<_> = of_type(CASP_TYPE).cloned().collect();
         if casps.is_empty() {
-            continue;
+            return;
         }
         if show > 0 {
             println!("\n{} ({} CASP)", file.display(), casps.len());
         }
         let mut shown = 0;
         for e in &casps {
-            st.casps += 1;
-            let part = match pkg.read(e).map_err(|x| x.to_string()).and_then(|d| parse_casp(&d).map_err(|x| x.to_string())) {
-                Ok(p) => p,
-                Err(err) => {
-                    st.errors += 1;
-                    if first_errors.len() < 10 {
-                        first_errors.push(format!("{} {}: {err}", file.display(), e.key));
+            self.casps += 1;
+            match pkg.read(e).map_err(|x| x.to_string()).and_then(|d| parse_casp(&d).map_err(|x| x.to_string())) {
+                Ok(part) => {
+                    let has_thumb = thumbs.contains(&e.key.instance);
+                    self.count(&part, &keys, has_thumb);
+                    if shown < show {
+                        shown += 1;
+                        print_part(&part, has_thumb);
                     }
-                    continue;
                 }
-            };
-            if let Some(gap) = part.unread_bytes {
-                *st.gaps.entry((part.version, gap)).or_default() += 1;
-            }
-            let v = st.versions.entry(part.version).or_default();
-            v.0 += 1;
-            if part.fully_parsed {
-                st.fully_parsed += 1;
-                v.1 += 1;
-            }
-            st.refs += part.tgi_list.len();
-            st.refs_known_type += part.tgi_list.iter().filter(|k| type_info(k.type_id).is_some()).count();
-            st.refs_in_package += part.tgi_list.iter().filter(|k| keys.contains(k)).count();
-            let has_thumb = thumbs.contains(&e.key.instance);
-            if has_thumb {
-                st.with_thumb += 1;
-            }
-            if shown < show {
-                shown += 1;
-                let (ages, gender) = age_gender_labels(part.age_gender);
-                let refs: Vec<String> = part.tgi_list.iter().map(|k| type_label(k.type_id)).collect();
-                println!(
-                    "  {:<48} {:<17} {:<10} sw={:<3} v{} {} {}\n      edades: {}  refs: {}",
-                    part.name,
-                    body_type_name(part.body_type),
-                    gender,
-                    part.swatch_colors.len(),
-                    part.version,
-                    if part.fully_parsed { "ok" } else { "PARCIAL" },
-                    if has_thumb { "miniatura" } else { "sin miniatura" },
-                    ages.join(", "),
-                    refs.join(" ")
-                );
+                Err(err) => {
+                    self.errors += 1;
+                    if self.first_errors.len() < 10 {
+                        self.first_errors.push(format!("{} {}: {err}", file.display(), e.key));
+                    }
+                }
             }
         }
     }
 
-    let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 * 100.0 / b as f64 };
-    println!("\n{} archivos, {} CASP en {:.1}s", files.len(), st.casps, start.elapsed().as_secs_f64());
-    println!("  Con error:          {}", st.errors);
-    println!("  Leídos completos:   {} ({:.1}%)", st.fully_parsed, pct(st.fully_parsed, st.casps));
-    println!("  Con miniatura:      {} ({:.1}%)", st.with_thumb, pct(st.with_thumb, st.casps));
-    println!("  Referencias:        {}", st.refs);
-    println!("    de tipo conocido: {:.1}%", pct(st.refs_known_type, st.refs));
-    println!("    en el mismo archivo: {:.1}%", pct(st.refs_in_package, st.refs));
-    println!("  Versiones (total / completos):");
-    for (ver, (n, ok)) in &st.versions {
-        println!("    v{ver:<4} {n:>7} / {ok:>7}");
+    fn count(&mut self, part: &CasPart, in_package: &HashSet<ResourceKey>, has_thumb: bool) {
+        if let Some(gap) = part.unread_bytes {
+            *self.gaps.entry((part.version, gap)).or_default() += 1;
+        }
+        let complete = usize::from(part.fully_parsed);
+        let version = self.versions.entry(part.version).or_default();
+        version.0 += 1;
+        version.1 += complete;
+        self.fully_parsed += complete;
+        self.with_thumb += usize::from(has_thumb);
+        self.refs += part.tgi_list.len();
+        self.refs_known_type += part.tgi_list.iter().filter(|k| type_info(k.type_id).is_some()).count();
+        self.refs_in_package += part.tgi_list.iter().filter(|k| in_package.contains(k)).count();
     }
-    println!("  Bytes sin leer por versión (los 20 casos más comunes):");
-    let mut gaps: Vec<_> = st.gaps.iter().collect();
-    gaps.sort_by_key(|g| std::cmp::Reverse(*g.1));
-    for ((ver, gap), n) in gaps.into_iter().take(20) {
-        println!("    v{ver:<4} {gap:>6} bytes  ×{n}");
+
+    fn print(&self) {
+        let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 * 100.0 / b as f64 };
+        println!("  Con error:          {}", self.errors);
+        println!("  Leídos completos:   {} ({:.1}%)", self.fully_parsed, pct(self.fully_parsed, self.casps));
+        println!("  Con miniatura:      {} ({:.1}%)", self.with_thumb, pct(self.with_thumb, self.casps));
+        println!("  Referencias:        {}", self.refs);
+        println!("    de tipo conocido: {:.1}%", pct(self.refs_known_type, self.refs));
+        println!("    en el mismo archivo: {:.1}%", pct(self.refs_in_package, self.refs));
+        println!("  Versiones (total / completos):");
+        for (ver, (n, ok)) in &self.versions {
+            println!("    v{ver:<4} {n:>7} / {ok:>7}");
+        }
+        println!("  Bytes sin leer por versión (los 20 casos más comunes):");
+        let mut gaps: Vec<_> = self.gaps.iter().collect();
+        gaps.sort_by_key(|g| std::cmp::Reverse(*g.1));
+        for ((ver, gap), n) in gaps.into_iter().take(20) {
+            println!("    v{ver:<4} {gap:>6} bytes  ×{n}");
+        }
+        for e in &self.first_errors {
+            println!("  ERROR {e}");
+        }
     }
-    for e in &first_errors {
-        println!("  ERROR {e}");
-    }
-    Ok(ExitCode::SUCCESS)
+}
+
+fn print_part(part: &CasPart, has_thumb: bool) {
+    let (ages, gender) = age_gender_labels(part.age_gender);
+    let refs: Vec<String> = part.tgi_list.iter().map(|k| type_label(k.type_id)).collect();
+    println!(
+        "  {:<48} {:<17} {:<10} sw={:<3} v{} {} {}\n      edades: {}  refs: {}",
+        part.name,
+        body_type_name(part.body_type),
+        gender,
+        part.swatch_colors.len(),
+        part.version,
+        if part.fully_parsed { "ok" } else { "PARCIAL" },
+        if has_thumb { "miniatura" } else { "sin miniatura" },
+        ages.join(", "),
+        refs.join(" ")
+    );
 }
 
 fn scan(mods: &Path, cache: Option<&Path>, workers: Option<usize>) -> dbpf::Result<ExitCode> {

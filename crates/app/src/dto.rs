@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dbpf::{age_gender_labels, body_type_name, type_info, ResourceKey};
-use s4core::{ItemKind, Library};
+use s4core::{Conflict, Item, ItemKind, Library, PackageFile};
 use serde::Serialize;
 
 use crate::win32;
@@ -153,137 +153,192 @@ pub struct LibraryDto {
     pub pending_bytes: u64,
 }
 
-pub fn to_dto(lib: &Library, scan_ms: u128) -> LibraryDto {
-    let conflict_map = lib.conflict_map();
-    let mut items = ItemCols::default();
-    let (mut creators, mut cats, mut genders, mut age_sets) =
-        (Dict::new(), Dict::new(), Dict::new(), Dict::new());
-    let (mut key_tgs, mut thumb_tgs) = (Dict::new(), Dict::new());
-    // Ítems de cada clave raíz, para enlazar conflictos con ítems.
-    let mut item_of_key: HashMap<(usize, ResourceKey), usize> = HashMap::new();
-    for (pi, p) in lib.packages.iter().enumerate() {
-        for it in &p.index.items {
-            let id = items.p.len();
-            let mut conflict = false;
-            // Solo hace falta saber el ítem de las claves que están en conflicto.
-            for s in &it.swatches {
-                if conflict_map.contains_key(&s.casp) {
-                    item_of_key.insert((pi, s.casp), id);
-                    conflict = true;
-                }
-            }
-            let obj = it.kind == ItemKind::Object;
-            let (ages, gender) = age_gender_labels(it.age_gender);
-            let mut colors: Vec<u32> = it
-                .swatches
-                .iter()
-                .filter_map(|s| s.colors.first())
-                .map(|&c| c & 0x00FF_FFFF)
-                .collect();
-            colors.dedup();
-            colors.truncate(12);
-            items.p.push(pi as u32);
-            items.obj.push(obj as u8);
-            let same_title = it.title == it.name
-                || (obj && it.title.strip_prefix("Objeto ") == Some(&it.name));
-            items.name.push(it.name.clone());
-            items.title.push(if same_title {
-                String::new()
-            } else {
-                it.title.clone()
-            });
-            items.creator.push(creators.id(it.creator.clone().unwrap_or_default()));
-            items.cat.push(cats.id(if obj {
-                "Objetos"
-            } else {
-                body_type_name(it.body_type)
-            }));
-            items.gender.push(genders.id(if obj { "—" } else { gender }));
-            items
-                .ages
-                .push(age_sets.id(if obj { Vec::new() } else { ages }));
-            items.sw.push(it.swatches.len() as u32);
-            items.colors.push(colors);
-            items.size.push(it.size);
-            items.res.push(it.resource_count);
-            items.shared.push(it.shared_count);
-            let key = it.root_key().map(|k| key_with(&k, b':')).unwrap_or_default();
-            let (tg, inst) = key.split_at(key.len().saturating_sub(16));
-            items
-                .key_tg
-                .push(key_tgs.id(tg.trim_end_matches(':').to_string()));
-            items.key_inst.push(inst.to_string());
-            match it.thumbnail.as_ref().map(key_str) {
-                Some(t) => {
-                    let (tg, ti) = t.split_at(t.len() - 16);
-                    items
-                        .thumb_tg
-                        .push(thumb_tgs.id(tg.trim_end_matches('/').to_string()) as i32);
-                    items.thumb_inst.push(if ti == inst {
-                        String::new()
-                    } else {
-                        ti.to_string()
-                    });
-                }
-                None => {
-                    items.thumb_tg.push(-1);
-                    items.thumb_inst.push(String::new());
-                }
-            }
-            if conflict {
-                items.conflicts.push(id as u32);
-            }
+/// Arma las columnas ítem por ítem.
+struct ItemsBuilder<'a> {
+    cols: ItemCols,
+    creators: Dict<String>,
+    cats: Dict<&'static str>,
+    genders: Dict<&'static str>,
+    age_sets: Dict<Vec<&'static str>>,
+    key_tgs: Dict<String>,
+    thumb_tgs: Dict<String>,
+    in_conflict: HashMap<ResourceKey, &'a [usize]>,
+    /// Ítems de cada clave raíz en conflicto, para enlazarlos.
+    item_of_key: HashMap<(usize, ResourceKey), usize>,
+}
+
+impl<'a> ItemsBuilder<'a> {
+    fn new(lib: &'a Library) -> Self {
+        ItemsBuilder {
+            cols: ItemCols::default(),
+            creators: Dict::new(),
+            cats: Dict::new(),
+            genders: Dict::new(),
+            age_sets: Dict::new(),
+            key_tgs: Dict::new(),
+            thumb_tgs: Dict::new(),
+            in_conflict: lib.conflict_map(),
+            item_of_key: HashMap::new(),
         }
     }
-    items.creators = creators.list;
-    items.cats = cats.list;
-    items.genders = genders.list;
-    items.age_sets = age_sets.list;
-    items.key_tgs = key_tgs.list;
-    items.thumb_tgs = thumb_tgs.list;
-    let conflicts = lib
-        .conflicts
+
+    fn push(&mut self, package: usize, it: &Item) {
+        let obj = it.kind == ItemKind::Object;
+        let (ages, gender) = age_gender_labels(it.age_gender);
+        self.push_conflicts(package, it);
+        self.push_titles(it, obj);
+        self.push_keys(it);
+        let cols = &mut self.cols;
+        cols.p.push(package as u32);
+        cols.obj.push(obj as u8);
+        cols.creator
+            .push(self.creators.id(it.creator.clone().unwrap_or_default()));
+        cols.cat.push(self.cats.id(if obj {
+            "Objetos"
+        } else {
+            body_type_name(it.body_type)
+        }));
+        cols.gender
+            .push(self.genders.id(if obj { "—" } else { gender }));
+        cols.ages
+            .push(self.age_sets.id(if obj { Vec::new() } else { ages }));
+        cols.sw.push(it.swatches.len() as u32);
+        cols.colors.push(sample_colors(it));
+        cols.size.push(it.size);
+        cols.res.push(it.resource_count);
+        cols.shared.push(it.shared_count);
+    }
+
+    /// Solo hace falta saber el ítem de las claves que están en conflicto.
+    fn push_conflicts(&mut self, package: usize, it: &Item) {
+        let id = self.cols.p.len();
+        let mut conflict = false;
+        for s in &it.swatches {
+            if self.in_conflict.contains_key(&s.casp) {
+                self.item_of_key.insert((package, s.casp), id);
+                conflict = true;
+            }
+        }
+        if conflict {
+            self.cols.conflicts.push(id as u32);
+        }
+    }
+
+    /// El título va vacío si se puede deducir del nombre.
+    fn push_titles(&mut self, it: &Item, obj: bool) {
+        let same =
+            it.title == it.name || (obj && it.title.strip_prefix("Objeto ") == Some(&it.name));
+        self.cols.name.push(it.name.clone());
+        self.cols.title.push(if same {
+            String::new()
+        } else {
+            it.title.clone()
+        });
+    }
+
+    /// Las claves van partidas: tipo y grupo se repiten mucho, y la instancia de la miniatura suele ser la del ítem.
+    fn push_keys(&mut self, it: &Item) {
+        let key = it
+            .root_key()
+            .map(|k| key_with(&k, b':'))
+            .unwrap_or_default();
+        let (group, inst) = key.split_at(key.len().saturating_sub(INSTANCE_DIGITS));
+        self.cols
+            .key_tg
+            .push(self.key_tgs.id(group.trim_end_matches(':').to_string()));
+        self.cols.key_inst.push(inst.to_string());
+
+        let thumb = it.thumbnail.as_ref().map(key_str);
+        let (group, thumb_inst) = match &thumb {
+            Some(t) => {
+                let (group, thumb_inst) = t.split_at(t.len() - INSTANCE_DIGITS);
+                let group = self.thumb_tgs.id(group.trim_end_matches('/').to_string());
+                (group as i32, if thumb_inst == inst { "" } else { thumb_inst })
+            }
+            None => (-1, ""),
+        };
+        self.cols.thumb_tg.push(group);
+        self.cols.thumb_inst.push(thumb_inst.to_string());
+    }
+
+    fn conflict(&self, c: &Conflict) -> ConflictDto {
+        let mut types = BTreeMap::new();
+        let mut items = Vec::new();
+        for k in &c.keys {
+            *types.entry(type_tag(k.type_id)).or_default() += 1;
+            items.extend(
+                c.packages
+                    .iter()
+                    .filter_map(|&p| self.item_of_key.get(&(p, *k))),
+            );
+        }
+        items.sort_unstable();
+        items.dedup();
+        ConflictDto {
+            packages: c.packages.clone(),
+            keys: c.keys.len(),
+            types,
+            items,
+            sample: c.keys.iter().take(20).map(|k| k.to_string()).collect(),
+        }
+    }
+
+    fn finish(self) -> ItemCols {
+        ItemCols {
+            creators: self.creators.list,
+            cats: self.cats.list,
+            genders: self.genders.list,
+            age_sets: self.age_sets.list,
+            key_tgs: self.key_tgs.list,
+            thumb_tgs: self.thumb_tgs.list,
+            ..self.cols
+        }
+    }
+}
+
+/// Dígitos de la instancia al final de una clave escrita.
+const INSTANCE_DIGITS: usize = 16;
+
+/// El primer color de cada variante, hasta doce.
+fn sample_colors(it: &Item) -> Vec<u32> {
+    let mut colors: Vec<u32> = it
+        .swatches
         .iter()
-        .map(|c| {
-            let mut types = BTreeMap::new();
-            let mut its = Vec::new();
-            for k in &c.keys {
-                *types.entry(type_tag(k.type_id)).or_default() += 1;
-                for &p in &c.packages {
-                    if let Some(&i) = item_of_key.get(&(p, *k)) {
-                        its.push(i);
-                    }
-                }
-            }
-            its.sort_unstable();
-            its.dedup();
-            ConflictDto {
-                packages: c.packages.clone(),
-                keys: c.keys.len(),
-                types,
-                items: its,
-                sample: c.keys.iter().take(20).map(|k| k.to_string()).collect(),
-            }
-        })
+        .filter_map(|s| s.colors.first())
+        .map(|&c| c & 0x00FF_FFFF)
         .collect();
+    colors.dedup();
+    colors.truncate(12);
+    colors
+}
+
+fn package_dto(p: &PackageFile) -> PackageDto {
+    PackageDto {
+        rel: p.rel.clone(),
+        size: p.index.size,
+        modified: p.index.modified,
+        resources: p.index.resource_count,
+        items: p.index.items.len() as u32,
+        loose: p.index.loose.values().sum(),
+        unreadable: p.index.unreadable,
+        error: p.index.error.clone(),
+        partial: p.index.partial,
+    }
+}
+
+pub fn to_dto(lib: &Library, scan_ms: u128) -> LibraryDto {
+    let mut items = ItemsBuilder::new(lib);
+    for (package, p) in lib.packages.iter().enumerate() {
+        for it in &p.index.items {
+            items.push(package, it);
+        }
+    }
+    let conflicts = lib.conflicts.iter().map(|c| items.conflict(c)).collect();
+    let partial = || lib.packages.iter().filter(|p| p.index.partial);
     LibraryDto {
         mods_path: lib.root.display().to_string(),
-        packages: lib
-            .packages
-            .iter()
-            .map(|p| PackageDto {
-                rel: p.rel.clone(),
-                size: p.index.size,
-                modified: p.index.modified,
-                resources: p.index.resource_count,
-                items: p.index.items.len() as u32,
-                loose: p.index.loose.values().sum(),
-                unreadable: p.index.unreadable,
-                error: p.index.error.clone(),
-                partial: p.index.partial,
-            })
-            .collect(),
-        items,
+        packages: lib.packages.iter().map(package_dto).collect(),
+        items: items.finish(),
         conflicts,
         scripts: lib
             .scripts
@@ -298,13 +353,8 @@ pub fn to_dto(lib: &Library, scan_ms: u128) -> LibraryDto {
         reindexed: lib.reindexed,
         scan_ms,
         hdd: win32::seek_penalty(&lib.root),
-        pending: lib.packages.iter().filter(|p| p.index.partial).count(),
-        pending_bytes: lib
-            .packages
-            .iter()
-            .filter(|p| p.index.partial)
-            .map(|p| p.index.size)
-            .sum(),
+        pending: partial().count(),
+        pending_bytes: partial().map(|p| p.index.size).sum(),
     }
 }
 

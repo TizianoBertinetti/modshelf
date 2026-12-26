@@ -1,7 +1,7 @@
 //! Archivos del juego instalado: de ahí salen las piezas del cuerpo base (cabeza, torso,
 //! piernas y pies desnudos) que se muestran debajo de la ropa en el visor 3D. Solo se leen.
 
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -502,7 +502,7 @@ fn install_language(dir: &Path) -> Option<String> {
 }
 
 /// Busca en las tablas de textos del idioma del juego los nombres de estas claves.
-fn game_strings(dir: &Path, wanted: &std::collections::HashSet<u32>) -> HashMap<u32, String> {
+fn game_strings(dir: &Path, wanted: &HashSet<u32>) -> HashMap<u32, String> {
     let mut out = HashMap::new();
     let Some(lang) = install_language(dir) else { return out };
     let file = format!("Strings_{lang}.package");
@@ -535,98 +535,114 @@ pub fn game_catalog(cache_dir: Option<&Path>) -> Result<Arc<Vec<GameItem>>, Stri
     let idx = game_index()?;
     let signature = install_signature(&idx.packages);
     let cache_file = cache_dir.map(|d| d.join("catalogo-juego.bin"));
-    if let Some(items) = cache_file
-        .as_ref()
-        .and_then(|f| std::fs::read(f).ok())
-        .and_then(|b| bincode::deserialize::<CatalogCache>(&b).ok())
-        .filter(|c| c.version == CATALOG_VERSION && c.signature == signature)
-        .map(|c| Arc::new(c.items))
-    {
-        *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
-        return Ok(items);
-    }
-    let thumbs = thumb_index()?;
-    let pack_of = |i: usize| {
-        idx.packages[i]
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .filter(|n| n.len() == 4 && !n.eq_ignore_ascii_case("Data"))
-            .map_or_else(|| "Juego base".to_string(), str::to_string)
+    let items = match cache_file.as_ref().and_then(|f| cached_catalog(f, signature)) {
+        Some(items) => items,
+        None => {
+            let cache = CatalogCache { version: CATALOG_VERSION, signature, items: build_catalog(&idx, &thumb_index()?.1) };
+            if let Some((file, bytes)) = cache_file.zip(bincode::serialize(&cache).ok()) {
+                let _ = std::fs::write(file, bytes);
+            }
+            cache.items
+        }
     };
+    let items = Arc::new(items);
+    *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
+    Ok(items)
+}
+
+/// El catálogo guardado, si es de esta versión y de esta instalación del juego.
+fn cached_catalog(file: &Path, signature: u64) -> Option<Vec<GameItem>> {
+    let cache: CatalogCache = bincode::deserialize(&std::fs::read(file).ok()?).ok()?;
+    (cache.version == CATALOG_VERSION && cache.signature == signature).then_some(cache.items)
+}
+
+fn build_catalog(idx: &GameIndex, thumbs: &HashMap<u64, (usize, IndexEntry)>) -> Vec<GameItem> {
     // Por paquete y en orden de posición: lectura casi secuencial.
-    let mut todo: Vec<(usize, IndexEntry)> = idx
-        .casp
-        .iter()
-        .filter(|(inst, _)| thumbs.1.contains_key(inst))
-        .map(|(_, v)| v.clone())
-        .collect();
+    let mut todo: Vec<&(usize, IndexEntry)> =
+        idx.casp.iter().filter(|(inst, _)| thumbs.contains_key(inst)).map(|(_, v)| v).collect();
     todo.sort_by_key(|(p, e)| (*p, e.offset));
-    let mut groups: HashMap<Vec<ResourceKey>, usize> = HashMap::new();
-    let mut items: Vec<GameItem> = Vec::new();
-    // Clave del nombre (STBL) de cada ítem, para buscar los textos del juego al final.
-    let mut keys: Vec<u32> = Vec::new();
+    let mut catalog = CatalogBuilder::default();
     let mut cur: Option<(usize, Package)> = None;
     for (pi, e) in todo {
-        if cur.as_ref().is_none_or(|c| c.0 != pi) {
-            let Ok(p) = Package::open(&idx.packages[pi]) else { continue };
-            cur = Some((pi, p));
+        if cur.as_ref().is_none_or(|c| c.0 != *pi) {
+            let Ok(p) = Package::open(&idx.packages[*pi]) else { continue };
+            cur = Some((*pi, p));
         }
         let Some((_, pkg)) = cur.as_mut() else { continue };
-        let Some(part) = pkg.read(&e).ok().and_then(|d| dbpf::parse_casp(&d).ok()) else { continue };
-        let color = part.swatch_colors.first().copied().unwrap_or(0);
-        let inst = format!("{:016x}", e.key.instance);
+        let Some(part) = pkg.read(e).ok().and_then(|d| dbpf::parse_casp(&d).ok()) else { continue };
+        catalog.add(e.key.instance, part, &idx.packages[*pi]);
+    }
+    catalog.finish()
+}
+
+#[derive(Default)]
+struct CatalogBuilder {
+    /// Ítem de cada juego de mallas.
+    groups: HashMap<Vec<ResourceKey>, usize>,
+    items: Vec<GameItem>,
+    /// Clave del nombre (STBL) de cada ítem, para buscar los textos del juego al final.
+    keys: Vec<u32>,
+}
+
+impl CatalogBuilder {
+    /// Suma una parte: si comparte las mallas con otra, es una variante de color de ese ítem.
+    fn add(&mut self, instance: u64, part: dbpf::CasPart, package: &Path) {
+        let swatch = (format!("{instance:016x}"), part.swatch_colors.first().copied().unwrap_or(0));
         let mut meshes = part.best_meshes();
         meshes.sort();
         meshes.dedup();
-        let gk = if meshes.is_empty() {
-            vec![ResourceKey::new(0, part.body_type as u32, e.key.instance)]
-        } else {
-            meshes
-        };
-        match groups.get(&gk) {
-            Some(&i) => {
-                items[i].age_gender |= part.age_gender;
-                items[i].swatches.push((inst, color));
+        if meshes.is_empty() {
+            meshes.push(ResourceKey::new(0, part.body_type as u32, instance));
+        }
+        match self.groups.entry(meshes) {
+            Entry::Occupied(i) => {
+                let item = &mut self.items[*i.get()];
+                item.age_gender |= part.age_gender;
+                item.swatches.push(swatch);
             }
-            None => {
-                groups.insert(gk, items.len());
-                keys.push(part.title_key);
-                items.push(GameItem {
+            Entry::Vacant(slot) => {
+                slot.insert(self.items.len());
+                self.keys.push(part.title_key);
+                self.items.push(GameItem {
                     title: ea_title(&part.name),
                     name: part.name,
                     body_type: part.body_type,
                     age_gender: part.age_gender,
-                    pack: pack_of(pi),
-                    swatches: vec![(inst, color)],
+                    pack: pack_of(package),
+                    swatches: vec![swatch],
                 });
             }
         }
     }
-    // El nombre que muestra el CAS, en el idioma de la instalación (si no está, queda el armado del interno).
-    if let Some(dir) = install_dir() {
-        let wanted: std::collections::HashSet<u32> = keys.iter().copied().filter(|k| *k != 0).collect();
-        let names = game_strings(&dir, &wanted);
-        for (it, k) in items.iter_mut().zip(&keys) {
-            if let Some(n) = names.get(k) {
-                it.title = n.trim().to_string();
+
+    fn finish(mut self) -> Vec<GameItem> {
+        // El nombre que muestra el CAS, en el idioma de la instalación (si no está, queda el armado del interno).
+        if let Some(dir) = install_dir() {
+            let wanted: HashSet<u32> = self.keys.iter().copied().filter(|k| *k != 0).collect();
+            let names = game_strings(&dir, &wanted);
+            for (it, k) in self.items.iter_mut().zip(&self.keys) {
+                if let Some(n) = names.get(k) {
+                    it.title = n.trim().to_string();
+                }
             }
         }
+        // Primero el juego base, después los packs en orden; dentro, por nombre.
+        self.items.sort_by(|a, b| (a.pack != BASE_GAME, &a.pack, &a.title).cmp(&(b.pack != BASE_GAME, &b.pack, &b.title)));
+        self.items
     }
-    // Primero el juego base, después los packs en orden; dentro, por nombre.
-    items.sort_by(|a, b| (a.pack != "Juego base", &a.pack, &a.title).cmp(&(b.pack != "Juego base", &b.pack, &b.title)));
-    if let Some(f) = cache_file {
-        let c = CatalogCache { version: CATALOG_VERSION, signature, items };
-        if let Ok(b) = bincode::serialize(&c) {
-            let _ = std::fs::write(&f, b);
-        }
-        let items = Arc::new(c.items);
-        *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
-        return Ok(items);
-    }
-    let items = Arc::new(items);
-    *CATALOG.lock().map_err(|_| "Error interno")? = Some(items.clone());
-    Ok(items)
+}
+
+const BASE_GAME: &str = "Juego base";
+
+/// El pack sale de la carpeta del paquete (`EP01`, `GP05`…).
+fn pack_of(package: &Path) -> String {
+    package
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|n| n.len() == 4 && !n.eq_ignore_ascii_case("Data"))
+        .unwrap_or(BASE_GAME)
+        .to_string()
 }
 
 #[cfg(test)]
