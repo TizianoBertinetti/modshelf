@@ -163,4 +163,33 @@ mod tests {
         let u = units(vec!["S\\a.ts4script".into(), "S\\B\\b.ts4script".into(), "S\\B\\b.package".into()]);
         assert_eq!(u.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2]);
     }
+
+    #[test]
+    fn announced_steps_only_go_down() {
+        assert!(Bisect::new(vec![vec!["solo.package".into()]]).is_none());
+        for (n, steps) in [(2, 2), (3, 3), (4, 3), (5, 4), (100, 8)] {
+            let us: Vec<Vec<String>> = (0..n).map(|i| vec![format!("m{i:03}.package")]).collect();
+            for broken in [true, false] {
+                let mut b = Bisect::new(us.clone()).unwrap();
+                assert_eq!((b.steps_left(), b.total, b.step), (steps, n, 0));
+                loop {
+                    let before = b.steps_left();
+                    let end = b.answer(broken);
+                    if end.is_some() {
+                        assert_eq!(before, 1, "la confirmación es la última prueba");
+                        break;
+                    }
+                    assert!(b.steps_left() < before, "n={n}: {} no baja de {before}", b.steps_left());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_script_in_the_root_only_takes_its_own_files() {
+        let u = units(vec!["WW_Main.ts4script".into(), "ww_tuning.package".into(), "Ropa\\WW_b.package".into(), "otro.package".into()]);
+        let script = u.iter().find(|g| g.iter().any(|r| r.ends_with(".ts4script"))).unwrap();
+        assert!(script.iter().all(|r| r.to_ascii_lowercase().starts_with("ww_")), "{u:?}");
+        assert_eq!(u.iter().map(Vec::len).sum::<usize>(), 4, "ningún archivo se pierde ni se repite");
+    }
 }

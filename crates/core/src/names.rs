@@ -90,4 +90,28 @@ mod tests {
     fn keeps_name_when_only_color() {
         assert_eq!(display_name("Blue"), "Blue");
     }
+
+    #[test]
+    fn short_numbers_and_strange_names_survive() {
+        assert_eq!(clean_name("Top_12345678901"), "Top_12345678901", "11 cifras todavía no son una fecha");
+        assert_eq!(clean_name("Top_123456789012"), "Top");
+        assert_eq!(clean_name("Top_2025x3192311"), "Top_2025x3192311");
+        assert_eq!(clean_name("202503192311047776"), "202503192311047776", "si no queda nada, el nombre original");
+        assert_eq!(clean_name("__Top__top_Nude"), "Top_Nude");
+        assert_eq!(display_name("Sombrero_Azul"), "Sombrero_Azul", "solo se saca un color de adelante");
+    }
+
+    #[test]
+    fn age_prefixes_are_not_creators() {
+        for ea in ["yfTop_x", "amHair_x", "cuBody_x", "Red_efShoes"] {
+            assert_eq!(guess_creator(ea), None, "{ea}");
+        }
+        for (raw, who) in [("yfa_Top", "yfa"), ("yxTop_a", "yxTop"), ("xfTop_a", "xfTop"), ("ab_Top", "ab")] {
+            assert_eq!(guess_creator(raw).as_deref(), Some(who));
+        }
+        assert_eq!(guess_creator("a_Top"), None, "una letra no es un nombre");
+        assert_eq!(guess_creator("2025_Top"), None);
+        assert_eq!(guess_creator("[Sims]_Top").as_deref(), Some("Sims"));
+        assert_eq!(guess_creator("()_Top"), None);
+    }
 }

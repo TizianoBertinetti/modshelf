@@ -793,6 +793,40 @@ mod tests {
         assert!(mods.join("x.package").exists());
     }
 
+    /// Los archivos de una carpeta con su contenido, para comparar antes y después.
+    fn contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        v.sort();
+        v.into_iter().map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn if_the_game_holds_the_last_file_the_others_come_back() {
+        let d = dir("drop_rollback");
+        let mods = d.join("Mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        let names = ["a.package", "b.package", "c.package"];
+        for (i, n) in names.iter().enumerate() {
+            pkg_with(&mods.join(n), &[(1, 1), (10 + i as u64, i as u8)]);
+        }
+        let before = contents(&mods);
+        let repeated = HashSet::from([ResourceKey::new(IMG, 0, 1)]);
+        let drops: Vec<_> = names.iter().map(|n| (input(&mods, n), repeated.clone())).collect();
+        let inputs: Vec<_> = names.iter().map(|n| input(&mods, n)).collect();
+
+        let held = hold(&mods.join("c.package"));
+        assert!(drop_keys(&drops, &d.join("bk")).is_err());
+        assert!(contents(&mods) == before, "sacar repetidos: todo como estaba y sin temporales");
+        assert!(merge(&inputs, &input(&mods, "nuevo.package"), false, &[], &d.join("bk")).is_err());
+        assert!(contents(&mods) == before, "combinar: todo como estaba y sin temporales");
+        drop(held);
+
+        // Con el archivo libre, sale bien y se cuenta lo sacado de todos
+        let r = drop_keys(&drops, &d.join("bk")).unwrap();
+        assert_eq!((r.removed_resources, r.moved.len()), (3, 3));
+    }
+
     #[test]
     fn drop_keys_touches_nothing_if_one_file_fails() {
         let d = dir("drop_fail");
