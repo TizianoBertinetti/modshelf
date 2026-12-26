@@ -284,4 +284,96 @@ mod tests {
     fn refpack_rejects_bad_header() {
         assert!(decompress(&[0x10, 0x00, 0, 0, 1, 0xFC], Compression::Internal, 1).is_err());
     }
+
+    /// Una orden de RefPack: letras nuevas y copia de `len` bytes desde `offset` atrás, con la orden
+    /// más corta que la admite: 0DDRRRPP D, 10RRRRRR PPDDDDDD D o 110DRRPP D D R.
+    fn refpack_copy(src: &mut Vec<u8>, plain: &mut Vec<u8>, literals: &[u8], len: usize, offset: usize) -> u8 {
+        let (p, d) = (literals.len(), offset - 1);
+        assert!(p <= 3);
+        let kind = if (3..=10).contains(&len) && d < 1 << 10 {
+            src.extend([(d >> 8 << 5 | (len - 3) << 2 | p) as u8, d as u8]);
+            1
+        } else if (4..=67).contains(&len) && d < 1 << 14 {
+            src.extend([(0x80 | (len - 4)) as u8, (p << 6 | d >> 8) as u8, d as u8]);
+            2
+        } else {
+            let r = len - 5;
+            src.extend([(0xC0 | d >> 16 << 4 | r >> 8 << 2 | p) as u8, (d >> 8) as u8, d as u8, r as u8]);
+            3
+        };
+        src.extend(literals);
+        plain.extend(literals);
+        for _ in 0..len {
+            plain.push(plain[plain.len() - offset]);
+        }
+        kind
+    }
+
+    #[test]
+    fn refpack_understands_every_command_up_to_its_limits() {
+        let (mut src, mut plain) = (Vec::new(), Vec::new());
+        // 131 KB que no se repiten, en tramos de 112 (lo máximo por orden), para poder copiar de lejos
+        let mut seed = 7u32;
+        for _ in 0..1171 {
+            src.push(0xFB);
+            for _ in 0..112 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                src.push((seed >> 24) as u8);
+                plain.push((seed >> 24) as u8);
+            }
+        }
+        let mut kinds = [0; 4];
+        let literals = [0xA1, 0xB2, 0xC3];
+        for (i, &len) in [3, 4, 10, 11, 67, 68, 260, 261, 517, 1028].iter().enumerate() {
+            for (j, &offset) in [1, 2, 256, 257, 1024, 1025, 16_384, 16_385, 65_536, 65_537, 131_072].iter().enumerate() {
+                // Una copia de 3 o 4 bytes desde muy lejos no se puede escribir en este formato
+                if (len == 3 && offset > 1024) || (len == 4 && offset > 16_384) {
+                    continue;
+                }
+                kinds[refpack_copy(&mut src, &mut plain, &literals[..(i + j) % 4], len, offset) as usize] += 1;
+            }
+        }
+        assert!(kinds[1..].iter().all(|&n| n > 10), "{kinds:?}");
+        src.extend([0xFE, b'f', b'i']); // el final también puede traer letras
+        plain.extend(b"fi");
+
+        let size = (plain.len() as u32).to_be_bytes();
+        // Con y sin el tamaño comprimido, y con tamaños de 3 o 4 bytes
+        for header in [
+            [&[0x10, 0xFB][..], &size[1..]].concat(),
+            [&[0x11, 0xFB, 9, 9, 9][..], &size[1..]].concat(),
+            [&[0x90, 0xFB][..], &size[..]].concat(),
+            [&[0x91, 0xFB, 9, 9, 9, 9][..], &size[..]].concat(),
+        ] {
+            let packed = [&header[..], &src[..]].concat();
+            for kind in [Compression::Internal, Compression::Streamable, Compression::Zlib] {
+                assert!(decompress(&packed, kind, plain.len() as u64).unwrap() == plain, "{:x?} {kind:?}", &header[..2]);
+            }
+            let cut = decompress(&packed[..packed.len() - 1], Compression::Internal, plain.len() as u64);
+            assert!(matches!(cut, Err(Error::BadCompressedData(_))));
+        }
+    }
+
+    #[test]
+    fn refpack_never_reads_before_the_start() {
+        // Copiar desde el primer byte se puede; desde uno antes, no
+        let ok = [0x10, 0xFB, 0, 0, 5, 0x02, 0x01, b'a', b'b', 0xFC];
+        assert_eq!(decompress(&ok, Compression::Internal, 5).unwrap(), b"ababa");
+        let before = [0x10, 0xFB, 0, 0, 5, 0x02, 0x02, b'a', b'b', 0xFC];
+        assert!(matches!(decompress(&before, Compression::Internal, 5), Err(Error::BadCompressedData(_))));
+    }
+
+    #[test]
+    fn huge_or_deleted_resources() {
+        assert!(matches!(decompress(&[], Compression::None, MAX_RESOURCE + 1), Err(Error::BadCompressedData(_))));
+        assert!(matches!(decompress(&[], Compression::None, MAX_RESOURCE), Err(Error::SizeMismatch { .. })));
+        assert_eq!(MAX_RESOURCE, 536_870_912);
+        // Lo borrado no tiene datos, diga lo que diga su tamaño
+        assert_eq!(decompress(&[1, 2], Compression::Deleted, u64::MAX).unwrap(), b"");
+        // Zlib dañado: no alcanza con que haya salido algo
+        let mut broken = zlib_compress(&[7; 5000]);
+        let n = broken.len();
+        broken.truncate(n / 2);
+        assert!(decompress(&broken, Compression::Zlib, 5000).is_err());
+    }
 }
