@@ -481,4 +481,133 @@ mod tests {
         assert_eq!(ages, vec!["Adolescente", "Joven adulto", "Adulto", "Anciano"]);
         assert_eq!(g, "Femenino");
     }
+
+    /// Un CASP completo de la versión pedida. Los campos que no se leen van con 0xEE, para que
+    /// correrse un solo byte se note. `(desde, hasta, bytes)` es la tabla del formato.
+    fn sample(v: u32, rare: bool) -> Vec<u8> {
+        let mut d = Vec::new();
+        let gap = |d: &mut Vec<u8>, sizes: &[(u32, u32, usize)]| {
+            for &(from, to, n) in sizes {
+                if (from..=to).contains(&v) {
+                    d.extend(std::iter::repeat_n(0xEE, n));
+                }
+            }
+        };
+        const ALL: u32 = u32::MAX;
+        d.extend_from_slice(&v.to_le_bytes());
+        d.extend_from_slice(&[0; 8]); // posición de la lista (abajo) y presets
+        d.extend_from_slice(&[4, 0, b'A', 0, b'b']);
+        gap(&mut d, &[(0, ALL, 14)]); // orden, propiedad y sonido
+        d.push(0x44); // parmFlags
+        gap(&mut d, &[(39, ALL, 1), (0, ALL, 8), (41, ALL, 8), (0, 35, 4), (36, ALL, 8), (50, 50, 2), (51, ALL, 14)]);
+        d.extend_from_slice(&3u32.to_le_bytes()); // etiquetas
+        gap(&mut d, &[(0, 36, 3 * 4), (37, ALL, 3 * 6), (0, ALL, 4)]);
+        d.extend_from_slice(&0x00C0_FFEEu32.to_le_bytes()); // nombre en las tablas de textos
+        gap(&mut d, &[(0, ALL, 4), (43, ALL, 4), (0, ALL, 1)]);
+        d.extend_from_slice(&6i32.to_le_bytes()); // tipo de cuerpo
+        gap(&mut d, &[(0, ALL, 4)]);
+        d.extend_from_slice(&0x2078u32.to_le_bytes()); // edades y género
+        gap(&mut d, &[(32, ALL, 4), (34, ALL, 12)]);
+        if v < 34 {
+            d.push(rare as u8);
+            d.extend(rare.then_some(0xEE));
+        }
+        d.push(2);
+        d.extend_from_slice(&0xFF11_2233u32.to_le_bytes());
+        d.extend_from_slice(&0xFF44_5566u32.to_le_bytes());
+        d.extend_from_slice(&[0xEE, 3]); // buff y miniatura
+        gap(&mut d, &[(28, ALL, 8)]);
+        if v >= 30 {
+            d.push(rare as u8);
+            d.extend(std::iter::repeat_n(0xEE, if rare { 12 } else { 0 }));
+        }
+        gap(&mut d, &[(31, ALL, 4), (38, ALL, 8), (39, ALL, 8), (44, 45, 44), (46, ALL, 52), (0, ALL, 2), (46, ALL, 1)]);
+        d.extend_from_slice(&(-7i32).to_le_bytes()); // capa
+        d.push(2);
+        for (level, assets, keys) in [(1u8, 0u8, &[2u8][..]), (0, 2, &[0, 1][..])] {
+            d.push(level);
+            gap(&mut d, &[(0, ALL, 4)]);
+            d.push(assets);
+            gap(&mut d, &[(0, ALL, assets as usize * 12)]);
+            d.push(keys.len() as u8);
+            d.extend_from_slice(keys);
+        }
+        d.extend_from_slice(&[2, 0xEE, 0xEE, 3, 4]); // ranuras, difusa y sombra
+        gap(&mut d, &[(0, ALL, 2)]);
+        d.push(2);
+        gap(&mut d, &[(0, ALL, 2 * 5)]);
+        d.extend_from_slice(&[5, 6]); // relieve y brillo
+        gap(&mut d, &[(27, ALL, 4), (30, ALL, 1), (42, ALL, 1), (49, 51, 1), (52, ALL, 2)]);
+        let list = d.len() as u32 - 8;
+        d[4..8].copy_from_slice(&list.to_le_bytes());
+        let keys = sample_keys();
+        d.push(keys.len() as u8);
+        for k in keys {
+            d.extend_from_slice(&k.instance.to_le_bytes());
+            d.extend_from_slice(&k.group.to_le_bytes());
+            d.extend_from_slice(&k.type_id.to_le_bytes());
+        }
+        d
+    }
+
+    fn sample_keys() -> Vec<ResourceKey> {
+        let texture = 0x00B2_D882;
+        [(GEOM_TYPE, 1), (GEOM_TYPE, 2), (GEOM_TYPE, 3), (texture, 4), (texture, 5), (texture, 6), (texture, 0)]
+            .map(|(t, i)| ResourceKey::new(t, 0x8000_0000, i))
+            .to_vec()
+    }
+
+    #[test]
+    fn cada_version_se_lee_entera() {
+        let keys = sample_keys();
+        for v in 26..=53 {
+            for rare in [false, true] {
+                let d = sample(v, rare);
+                let p = parse_casp(&d).unwrap();
+                assert!(p.fully_parsed, "v{v}: sobran {:?} bytes", p.unread_bytes);
+                assert_eq!(p.unread_bytes, Some(0));
+                assert_eq!((p.version, p.name.as_str(), p.body_type, p.age_gender), (v, "Ab", 6, 0x2078), "v{v}");
+                assert_eq!((p.title_key, p.sort_layer), (0x00C0_FFEE, Some(-7)), "v{v}");
+                assert_eq!(p.swatch_colors, [0xFF11_2233, 0xFF44_5566], "v{v}");
+                assert_eq!(p.thumbnail_index, Some(3));
+                assert_eq!((p.parm_flags, p.parm_flags_offset.map(|at| d[at])), (0x44, Some(0x44)), "v{v}");
+                assert_eq!(
+                    p.lods,
+                    [CasLod { level: 1, keys: vec![2] }, CasLod { level: 0, keys: vec![0, 1] }],
+                    "v{v}"
+                );
+                assert_eq!(p.best_meshes(), [keys[0], keys[1]]);
+                assert_eq!((p.diffuse(), p.normal(), p.shadow_key), (Some(keys[3]), Some(keys[5]), Some(4)), "v{v}");
+                assert_eq!(p.specular(), None, "una clave vacía no es una textura");
+            }
+        }
+    }
+
+    #[test]
+    fn un_casp_cortado_conserva_lo_leido() {
+        let whole = sample(51, false);
+        // Se corta la estructura, no la lista: queda el nombre y las mallas, y se avisa que no está completo
+        let list = whole.len() - 1 - 16 * sample_keys().len();
+        let mut d = whole[..60].to_vec();
+        d.extend_from_slice(&whole[list..]);
+        d[4..8].copy_from_slice(&(60u32 - 8).to_le_bytes());
+        d.truncate(60 + 1 + 16 * sample_keys().len());
+        let p = parse_casp(&d).unwrap();
+        assert!(!p.fully_parsed);
+        assert_eq!((p.name.as_str(), p.tgi_list.len()), ("Ab", 7));
+        assert_eq!(p.best_meshes(), [sample_keys()[0]], "sin niveles legibles, la primera malla");
+        // Y si se corta la lista, es un error con su posición
+        assert_eq!(parse_casp(&whole[..whole.len() - 1]), Err(CaspError::BadTgiOffset(list)));
+        assert_eq!(parse_casp(&whole[..6]), Err(CaspError::Truncated(4)));
+    }
+
+    #[test]
+    fn nombres_de_lo_que_se_ve_en_el_juego() {
+        for (t, name) in [(1, "Sombreros"), (2, "Pelo"), (6, "Partes de arriba"), (7, "Partes de abajo"), (8, "Calzado"), (99, "Otros")] {
+            assert_eq!(body_type_name(t), name);
+        }
+        assert_eq!(age_gender_labels(0x1020).1, "Masculino");
+        assert_eq!(age_gender_labels(0x3020).1, "Unisex");
+        assert_eq!(age_gender_labels(0).1, "—");
+    }
 }
